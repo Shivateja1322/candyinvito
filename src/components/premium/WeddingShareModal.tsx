@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   Dialog,
   DialogContent,
@@ -36,12 +36,20 @@ export const WeddingShareModal: React.FC<WeddingShareModalProps> = ({
   onClose,
   invitation,
 }) => {
-  if (!invitation) return null;
-
-  const initialDetails = extractWeddingShareDetails(invitation);
-  const [details, setDetails] = useState<WeddingShareDetails>(initialDetails);
+  const [details, setDetails] = useState<WeddingShareDetails>(() =>
+    extractWeddingShareDetails(invitation),
+  );
   const [isEditing, setIsEditing] = useState(false);
   const [hasCopied, setHasCopied] = useState(false);
+
+  useEffect(() => {
+    if (invitation && isOpen) {
+      setDetails(extractWeddingShareDetails(invitation));
+      setIsEditing(false);
+    }
+  }, [invitation, isOpen]);
+
+  if (!invitation) return null;
 
   const formattedMessage = formatWeddingShareMessage(details);
 

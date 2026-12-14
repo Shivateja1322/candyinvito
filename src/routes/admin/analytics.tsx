@@ -30,7 +30,7 @@ function AnalyticsPage() {
         supabase.from("users").select("role"),
         supabase.from("invitations").select("*", { count: "exact", head: true }),
         supabase.from("deployment_requests").select("status"),
-        supabase.from("rsvps").select("status, attending, guests_count"),
+        supabase.from("rsvps").select("status"),
       ]);
 
       const users = usersRes.data || [];

@@ -139,113 +139,283 @@ export function generateSlugFromNames(names?: string): string {
   return clean ? `${clean}-${crypto.randomUUID().split("-")[0].substring(0, 4)}` : `wedding-${crypto.randomUUID().split("-")[0]}`;
 }
 
+const VALID_INVITATION_STATUSES = new Set(["Draft", "Ready", "Published", "Archived"]);
+
+function sanitizeInvitationDbPatch(patch: Record<string, any>): Record<string, any> {
+  const dbPatch: Record<string, any> = {};
+
+  if (patch.couple_names !== undefined) {
+    dbPatch.couple_names = patch.couple_names;
+  } else if (patch.title !== undefined) {
+    dbPatch.couple_names = patch.title;
+  }
+
+  if (patch.template_id !== undefined) {
+    dbPatch.template_id = patch.template_id;
+  } else if (patch.templateId !== undefined) {
+    dbPatch.template_id = patch.templateId;
+  }
+
+  if (patch.slug !== undefined) {
+    dbPatch.slug = patch.slug;
+  }
+
+  if (patch.content !== undefined) {
+    dbPatch.content = patch.content;
+  }
+
+  if (patch.status !== undefined) {
+    const rawStatus = String(patch.status).trim();
+    const matchedStatus = Array.from(VALID_INVITATION_STATUSES).find(
+      (s) => s.toLowerCase() === rawStatus.toLowerCase(),
+    );
+    dbPatch.status = matchedStatus || "Draft";
+  }
+
+  dbPatch.updated_at = new Date().toISOString();
+  return dbPatch;
+}
+
+function formatSupabaseError(error: any, fallback: string): Error {
+  if (!error) return new Error(fallback);
+  const code = error.code || "";
+  const msg = error.message || fallback;
+
+  if (code === "42501" || msg.toLowerCase().includes("row-level security")) {
+    return new Error("Permission denied by database security policy (RLS). Please make sure you are signed in with the right account.");
+  }
+  if (code === "23503") {
+    if (msg.includes("client_id") || msg.includes("requested_by") || msg.includes("users")) {
+      return new Error("Your user profile is not registered in the database yet. Please contact admin or re-sync public.users.");
+    }
+    if (msg.includes("invitation_id")) {
+      return new Error("Invitation record does not exist in the database yet. Please save the invitation first.");
+    }
+  }
+  if (code === "23505") {
+    if (msg.includes("unique_pending_deployment_request")) {
+      return new Error("A deployment request is already pending for this invitation.");
+    }
+    if (msg.includes("slug")) {
+      return new Error("This invitation link slug is already in use. Please choose another couple name.");
+    }
+  }
+  return new Error(msg);
+}
+
+function updateLocalInvitationCache(invitationId: string, updatedRecord: Record<string, any>) {
+  const local = getLocalInvites();
+  const existingKey = Object.keys(local).find(
+    (k) => local[k]?.id === invitationId || k === updatedRecord.slug,
+  );
+  const targetSlug = updatedRecord.slug || existingKey;
+  if (existingKey && existingKey !== targetSlug) {
+    delete local[existingKey];
+  }
+  if (targetSlug) {
+    local[targetSlug] = {
+      ...(existingKey ? local[existingKey] : {}),
+      ...updatedRecord,
+    };
+    setLocalInvites(local);
+  }
+}
+
 export const invitationRepository = {
   list: async (): Promise<Invitation[]> => {
     try {
       const { data, error } = await supabase.from("invitations").select("*").order("created_at", { ascending: false });
       if (!error && data) return data.map(normalizeInvitation);
-    } catch(e) {}
+    } catch (e) {}
     return Object.values(getLocalInvites()).map(normalizeInvitation);
   },
   listByClient: async (clientId: string): Promise<Invitation[]> => {
     let dbInvites: any[] = [];
     try {
-      const { data, error } = await supabase.from("invitations").select("*").eq("client_id", clientId).order("created_at", { ascending: false });
+      const { data, error } = await supabase
+        .from("invitations")
+        .select("*")
+        .eq("client_id", clientId)
+        .order("created_at", { ascending: false });
       if (!error && data) dbInvites = data;
     } catch (e) {}
-    
-    const local = Object.values(getLocalInvites()).filter((i: any) => i.client_id === clientId);
-    return [...dbInvites, ...local].map(normalizeInvitation);
+
+    const dbIds = new Set(dbInvites.map((i) => i.id));
+    const localOnly = Object.values(getLocalInvites()).filter(
+      (i: any) => i.client_id === clientId && !dbIds.has(i.id),
+    );
+    return [...dbInvites, ...localOnly].map(normalizeInvitation);
   },
   get: async (id: string): Promise<Invitation | null> => {
     try {
-      const { data, error } = await supabase.from("invitations").select("*").eq("id", id).single();
+      const { data, error } = await supabase.from("invitations").select("*").eq("id", id).maybeSingle();
       if (!error && data) return normalizeInvitation(data);
-    } catch(e) {}
-    
+    } catch (e) {}
+
     const local = getLocalInvites();
     const match = Object.values(local).find((i: any) => i.id === id);
     return match ? normalizeInvitation(match) : null;
   },
   getBySlug: async (slug: string): Promise<Invitation | null> => {
     try {
-      const { data, error } = await supabase.from("invitations").select("*").eq("slug", slug).single();
+      const { data, error } = await supabase.from("invitations").select("*").eq("slug", slug).maybeSingle();
       if (!error && data) return normalizeInvitation(data);
-    } catch(e) {}
-    
+    } catch (e) {}
+
     const local = getLocalInvites();
     if (local[slug]) return normalizeInvitation(local[slug]);
-    return null;
+    const bySlugField = Object.values(local).find((i: any) => i.slug === slug);
+    return bySlugField ? normalizeInvitation(bySlugField) : null;
   },
   create: async (userId: string, title: string = "New Couple", templateId: string): Promise<Invitation> => {
     const slug = generateSlugFromNames(title);
     const generatedId = crypto.randomUUID();
-    const payload = {
+    const dbInsertPayload = {
       id: generatedId,
       client_id: userId,
-      title: title,
       couple_names: title,
       template_id: templateId,
       slug,
       content: {},
       status: "Draft",
+    };
+
+    try {
+      const { data, error } = await supabase
+        .from("invitations")
+        .insert(dbInsertPayload)
+        .select()
+        .single();
+
+      if (!error && data) {
+        const normalized = normalizeInvitation(data);
+        updateLocalInvitationCache(generatedId, normalized);
+        return normalized;
+      }
+
+      if (error) {
+        console.error("Supabase insert invitation error:", error);
+        // Only fall back to localStorage for offline/network issues; surface real DB errors
+        if (error.code && error.code !== "FETCH_ERROR") {
+          throw formatSupabaseError(error, "Failed to create invitation in database.");
+        }
+      }
+    } catch (e: any) {
+      if (e?.message && !e.message.includes("Failed to fetch") && !e.message.includes("NetworkError")) {
+        throw e;
+      }
+      console.warn("Supabase insert invitation network fallback:", e);
+    }
+
+    const fallbackPayload = {
+      ...dbInsertPayload,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
-    
-    try {
-      const { data, error } = await supabase.from("invitations").insert({
-        id: generatedId,
-        client_id: userId,
-        title: title,
-        couple_names: title,
-        template_id: templateId,
-        slug,
-        content: {},
-        status: "Draft",
-      }).select().single();
-      if (error) {
-        console.warn("Supabase insert invitation warning:", error);
-      }
-      if (!error && data) {
-        const normalized = normalizeInvitation(data);
-        const local = getLocalInvites();
-        local[slug] = normalized;
-        setLocalInvites(local);
-        return normalized;
-      }
-    } catch (e) {
-      console.warn("Supabase insert invitation exception:", e);
-    }
-    
-    // Fallback to local storage if DB fails
     const local = getLocalInvites();
-    local[slug] = payload;
+    local[slug] = fallbackPayload;
     setLocalInvites(local);
-    return normalizeInvitation(payload);
+    return normalizeInvitation(fallbackPayload);
+  },
+  ensureInDatabase: async (
+    invitationIdOrRecord: string | Partial<Invitation>,
+    fallbackUserId?: string,
+  ): Promise<Invitation> => {
+    const invId = typeof invitationIdOrRecord === "string" ? invitationIdOrRecord : invitationIdOrRecord.id;
+    if (!invId) throw new Error("Missing invitation ID.");
+
+    // 1. Check if it already exists in Supabase
+    const { data: existing, error: fetchErr } = await supabase
+      .from("invitations")
+      .select("*")
+      .eq("id", invId)
+      .maybeSingle();
+
+    if (fetchErr) {
+      throw formatSupabaseError(fetchErr, "Unable to verify invitation in database.");
+    }
+    if (existing) {
+      return normalizeInvitation(existing);
+    }
+
+    // 2. Otherwise retrieve from passed record or localStorage and insert into Supabase
+    const local = getLocalInvites();
+    const localMatch: any = Object.values(local).find((i: any) => i.id === invId);
+    const source: any =
+      typeof invitationIdOrRecord === "object"
+        ? { ...(localMatch || {}), ...invitationIdOrRecord }
+        : localMatch;
+
+    if (!source) {
+      throw new Error("Invitation not found in database or local studio.");
+    }
+
+    const clientId = source.client_id || source.clientId || fallbackUserId;
+    if (!clientId) {
+      throw new Error("Missing client owner ID for invitation sync.");
+    }
+
+    const insertRow = {
+      id: invId,
+      client_id: clientId,
+      couple_names: source.couple_names || source.title || "New Couple",
+      template_id: source.template_id || source.templateId || "contemporary-noir",
+      slug: source.slug || generateSlugFromNames(source.couple_names || source.title),
+      content: source.content || {},
+      status: VALID_INVITATION_STATUSES.has(source.status) ? source.status : "Draft",
+    };
+
+    const { data: inserted, error: insertErr } = await supabase
+      .from("invitations")
+      .insert(insertRow)
+      .select()
+      .single();
+
+    if (insertErr) {
+      throw formatSupabaseError(insertErr, "Failed to sync invitation to database.");
+    }
+
+    const normalized = normalizeInvitation(inserted);
+    updateLocalInvitationCache(invId, normalized);
+    return normalized;
   },
   update: async (invitationId: string, patch: Partial<Invitation>): Promise<Invitation> => {
-    const updateData: any = { ...patch };
-    if (patch.couple_names && !patch.title) {
-      updateData.title = patch.couple_names;
-    } else if (patch.title && !patch.couple_names) {
-      updateData.couple_names = patch.title;
-    }
-    updateData.updated_at = new Date().toISOString();
+    const updateData = sanitizeInvitationDbPatch(patch as Record<string, any>);
 
-    try {
-      const { data, error } = await supabase.from("invitations").update(updateData).eq("id", invitationId).select().single();
-      if (!error && data) return normalizeInvitation(data);
-    } catch(e) {}
-    
-    const local = getLocalInvites();
-    const slug = Object.keys(local).find(k => local[k].id === invitationId);
-    if (slug) {
-      local[slug] = { ...local[slug], ...updateData };
-      setLocalInvites(local);
-      return normalizeInvitation(local[slug]);
+    const { data, error } = await supabase
+      .from("invitations")
+      .update(updateData)
+      .eq("id", invitationId)
+      .select()
+      .maybeSingle();
+
+    if (error) {
+      console.error("Supabase update invitation error:", error);
+      throw formatSupabaseError(error, "Failed to save invitation updates.");
     }
-    throw new Error("Invitation not found");
+
+    if (data) {
+      const normalized = normalizeInvitation(data);
+      updateLocalInvitationCache(invitationId, normalized);
+      return normalized;
+    }
+
+    // Row does not exist in DB yet — check if it's a local-only draft and sync it!
+    const local = getLocalInvites();
+    const oldSlug = Object.keys(local).find((k) => local[k]?.id === invitationId);
+    if (oldSlug) {
+      const merged = { ...local[oldSlug], ...updateData };
+      const synced = await invitationRepository.ensureInDatabase(merged);
+      if (oldSlug !== synced.slug) {
+        const refreshedLocal = getLocalInvites();
+        delete refreshedLocal[oldSlug];
+        refreshedLocal[synced.slug] = synced;
+        setLocalInvites(refreshedLocal);
+      }
+      return synced;
+    }
+
+    throw new Error("Invitation not found.");
   },
   remove: async (invitationId: string): Promise<boolean> => {
     try {
@@ -345,7 +515,7 @@ export const rsvpRepository = {
     try {
       const { data, error } = await supabase
         .from("rsvps")
-        .select("*, invitation:invitations(title, couple_names, slug)")
+        .select("*, invitation:invitations(couple_names, slug)")
         .order("created_at", { ascending: false });
       if (!error && data) {
         dbRsvps = data;
@@ -386,12 +556,11 @@ export const rsvpRepository = {
             : isAttending ? 1 : 0;
     const message = input.message || input.dietaryRestrictions || "";
 
-    const row = {
+    const fullRow: Record<string, any> = {
       invitation_id: invitationId,
       guest_name: guestName,
       email: email,
       status: status,
-      attending: isAttending ? "YES" : "NO",
       guests_count: guestsCount,
       message: message,
     };
@@ -399,11 +568,36 @@ export const rsvpRepository = {
     let insertedData: any = null;
 
     try {
-      const { data, error } = await supabase.from("rsvps").insert(row).select().single();
-      if (!error && data) {
-        insertedData = data;
-      } else if (error) {
-        console.warn("Supabase RSVP insert warning:", error);
+      let attemptRow: Record<string, any> = { ...fullRow };
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const { data, error } = await supabase.from("rsvps").insert(attemptRow).select().single();
+        if (!error && data) {
+          insertedData = data;
+          break;
+        }
+        if (error) {
+          console.warn("Supabase RSVP insert warning:", error);
+          const msg = error.message || "";
+          // Retry without missing schema columns (e.g. legacy rsvps table)
+          if (error.code === "42703" || error.code === "PGRST204" || msg.includes("does not exist")) {
+            let stripped = false;
+            for (const optionalKey of ["email", "guests_count", "message"]) {
+              if (msg.includes(optionalKey) && optionalKey in attemptRow) {
+                delete attemptRow[optionalKey];
+                stripped = true;
+              }
+            }
+            if (!stripped) {
+              attemptRow = {
+                invitation_id: invitationId,
+                guest_name: guestName,
+                status: status,
+              };
+            }
+            continue;
+          }
+          break;
+        }
       }
     } catch (e) {
       console.warn("Supabase RSVP insert exception:", e);
@@ -413,7 +607,8 @@ export const rsvpRepository = {
     const finalRecord = insertedData || {
       id: crypto.randomUUID(),
       created_at: new Date().toISOString(),
-      ...row,
+      ...fullRow,
+      attending: isAttending ? "YES" : "NO",
     };
 
     try {
@@ -473,7 +668,7 @@ export const deploymentRequestRepository = {
     const { data, error } = await query;
     if (error) {
       console.error("deployment_requests error", error);
-      return [];
+      throw formatSupabaseError(error, "Failed to load deployment requests.");
     }
     return data as DeploymentRequest[];
   },
@@ -483,21 +678,44 @@ export const deploymentRequestRepository = {
       .insert(data)
       .select()
       .single();
-    if (error) throw error;
+    if (error) throw formatSupabaseError(error, "Failed to create deployment request.");
     return created as DeploymentRequest;
   },
-  request: async (invitationId: string, userId: string) => {
-    const { data: existing } = await supabase
+  request: async (
+    invitationId: string,
+    userId: string,
+    invitationRecord?: Partial<Invitation>,
+  ) => {
+    // 1. Ensure the invitation is saved/synced in Supabase before creating a deployment request
+    await invitationRepository.ensureInDatabase(invitationRecord || invitationId, userId);
+
+    // 2. Check existing requests for this invitation
+    const { data: existingList, error: existingErr } = await supabase
       .from("deployment_requests")
       .select("*")
       .eq("invitation_id", invitationId)
-      .eq("status", "PENDING")
-      .maybeSingle();
+      .order("created_at", { ascending: false });
 
-    if (existing) {
+    if (existingErr) {
+      throw formatSupabaseError(existingErr, "Failed to check existing deployment requests.");
+    }
+
+    const activePending = (existingList || []).find((r: any) => r.status === "PENDING");
+    if (activePending) {
       throw new Error("A deployment request is already pending for this invitation.");
     }
 
+    const activeHosted = (existingList || []).find((r: any) => r.status === "HOSTED");
+    if (activeHosted) {
+      throw new Error("This invitation is already hosted and live.");
+    }
+
+    const activeApproved = (existingList || []).find((r: any) => r.status === "APPROVED");
+    if (activeApproved) {
+      throw new Error("This deployment request is already approved and awaiting admin hosting.");
+    }
+
+    // 3. Create the PENDING deployment request for admin review
     const { data, error } = await supabase
       .from("deployment_requests")
       .insert({
@@ -507,7 +725,9 @@ export const deploymentRequestRepository = {
       })
       .select()
       .single();
-    if (error) throw error;
+    if (error) {
+      throw formatSupabaseError(error, "Failed to submit deployment request.");
+    }
     return data as DeploymentRequest;
   },
   updateStatus: async (
@@ -519,7 +739,7 @@ export const deploymentRequestRepository = {
   ) => {
     const patch: any = {
       status,
-      reviewed_by: reviewedBy,
+      reviewed_by: reviewedBy || null,
       reviewed_at: new Date().toISOString(),
       ...(additionalData || {}),
     };
@@ -530,8 +750,69 @@ export const deploymentRequestRepository = {
       .eq("id", requestId)
       .select()
       .single();
-    if (error) throw error;
+    if (error) throw formatSupabaseError(error, `Failed to update deployment status to ${status}.`);
     return data as DeploymentRequest;
+  },
+  hostInvitationDirect: async (
+    invitation: Invitation,
+    adminUserId: string,
+    durationDays: number = 30,
+  ) => {
+    const hostedAt = new Date();
+    const expiresAt = new Date(hostedAt.getTime() + durationDays * 24 * 60 * 60 * 1000);
+
+    // Check if any deployment request exists for this invitation
+    const { data: existingList, error: fetchErr } = await supabase
+      .from("deployment_requests")
+      .select("*")
+      .eq("invitation_id", invitation.id)
+      .order("created_at", { ascending: false });
+
+    if (fetchErr) {
+      throw formatSupabaseError(fetchErr, "Failed to inspect deployment requests.");
+    }
+
+    let resultReq: DeploymentRequest;
+    const targetReq =
+      (existingList || []).find((r: any) => r.status === "HOSTED") ||
+      (existingList || []).find((r: any) => r.status === "APPROVED") ||
+      (existingList || []).find((r: any) => r.status === "PENDING") ||
+      (existingList || [])[0];
+
+    if (targetReq) {
+      resultReq = await deploymentRequestRepository.updateStatus(
+        targetReq.id,
+        "HOSTED",
+        adminUserId,
+        undefined,
+        {
+          hosted_at: hostedAt.toISOString(),
+          expires_at: expiresAt.toISOString(),
+        },
+      );
+    } else {
+      const { data: created, error: createErr } = await supabase
+        .from("deployment_requests")
+        .insert({
+          invitation_id: invitation.id,
+          requested_by: invitation.client_id || adminUserId,
+          status: "HOSTED",
+          reviewed_by: adminUserId || null,
+          reviewed_at: hostedAt.toISOString(),
+          hosted_at: hostedAt.toISOString(),
+          expires_at: expiresAt.toISOString(),
+        })
+        .select()
+        .single();
+      if (createErr) {
+        throw formatSupabaseError(createErr, "Failed to create hosted deployment.");
+      }
+      resultReq = created as DeploymentRequest;
+    }
+
+    // Ensure invitation itself is marked Published
+    await invitationRepository.update(invitation.id, { status: "Published" });
+    return resultReq;
   },
   remove: async (requestId: string): Promise<boolean> => {
     try {
@@ -546,7 +827,7 @@ export const deploymentRequestRepository = {
         .delete()
         .eq("id", requestId);
       if (error) {
-        console.error("Error deleting deployment request:", error);
+        throw formatSupabaseError(error, "Error deleting deployment request.");
       }
 
       if (req?.invitation_id) {

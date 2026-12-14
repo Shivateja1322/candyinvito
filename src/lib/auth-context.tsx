@@ -22,7 +22,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         .from("users")
         .select("role, name, status")
         .eq("id", userId)
-        .single();
+        .maybeSingle();
+
+      if (error) {
+        console.warn("Error fetching user profile from public.users:", error);
+      }
 
       const fetchedRole = data?.role?.toUpperCase().trim();
       const normalizedEmail = email.toLowerCase().trim();

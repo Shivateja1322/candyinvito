@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { invitationRepository } from "../../lib/repositories";
+import { invitationRepository, generateSlugFromNames } from "../../lib/repositories";
 import { useAuth } from "../../lib/auth-context";
 import { toast } from "sonner";
 import { useState } from "react";
@@ -24,8 +24,10 @@ function ClientTemplatesComponent() {
       try {
         newInv = await invitationRepository.create(user.id, "New Couple", templateId);
       } catch (dbErr: any) {
-        // DB rejected us (RLS / missing user row) — create locally and navigate anyway
-        const slug = crypto.randomUUID().split("-")[0];
+        console.error("Failed to create invitation in Supabase:", dbErr);
+        toast.warning(dbErr?.message || "Database unavailable; saved draft locally for now.");
+        // Fallback locally so user can still design, and sync on save/publish
+        const slug = generateSlugFromNames("New Couple");
         const localRecord = {
           id: crypto.randomUUID(),
           client_id: user.id,

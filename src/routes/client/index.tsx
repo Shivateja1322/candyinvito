@@ -27,7 +27,9 @@ import {
   Loader2,
   Layers,
   MessageCircle,
+  UploadCloud,
 } from "lucide-react";
+import { extractCoupleNamesFromContent } from "../../lib/weddingShare";
 import { toast } from "sonner";
 import { themeCapabilities } from "../../templates/TemplateRegistry";
 import { Invitation, DeploymentRequest } from "../../lib/types";
@@ -62,6 +64,7 @@ function ClientDashboard() {
   const [renameInv, setRenameInv] = useState<Invitation | null>(null);
   const [newTitle, setNewTitle] = useState("");
   const [isRenaming, setIsRenaming] = useState(false);
+  const [requestingPublishId, setRequestingPublishId] = useState<string | null>(null);
 
   const loadDashboardData = async () => {
     if (!user) return;
@@ -173,16 +176,20 @@ function ClientDashboard() {
     setIsRenaming(true);
     try {
       const updatedSlug = generateSlugFromNames(newTitle.trim());
-      await invitationRepository.update(renameInv.id, {
+      const updated = await invitationRepository.update(renameInv.id, {
         couple_names: newTitle.trim(),
-        title: newTitle.trim(),
         slug: updatedSlug,
       });
 
       setInvitations((prev) =>
         prev.map((i) =>
           i.id === renameInv.id
-            ? { ...i, couple_names: newTitle.trim(), title: newTitle.trim(), slug: updatedSlug }
+            ? {
+                ...i,
+                couple_names: updated.couple_names || newTitle.trim(),
+                title: updated.couple_names || newTitle.trim(),
+                slug: updated.slug || updatedSlug,
+              }
             : i,
         ),
       );
@@ -193,6 +200,30 @@ function ClientDashboard() {
       toast.error(err.message || "Failed to rename invitation.");
     } finally {
       setIsRenaming(false);
+    }
+  };
+
+  const handleRequestPublish = async (invitation: Invitation) => {
+    if (!user) return;
+    setRequestingPublishId(invitation.id);
+    try {
+      const req = await deploymentRequestRepository.request(invitation.id, user.id, invitation);
+      await invitationRepository.update(invitation.id, { status: "Published" });
+      setDeploymentReqs((prev) => ({ ...prev, [invitation.id]: req }));
+      setInvitations((prev) =>
+        prev.map((i) => (i.id === invitation.id ? { ...i, status: "Published" } : i)),
+      );
+      toast.success("Publish request sent to Admin! Track approval in Deployments.");
+    } catch (err: any) {
+      if (err.message?.includes("already pending")) {
+        toast.info("A deployment request is already pending review with the admin.");
+      } else if (err.message?.includes("already hosted")) {
+        toast.info("This invitation is already hosted and live.");
+      } else {
+        toast.error(err.message || "Failed to submit publish request.");
+      }
+    } finally {
+      setRequestingPublishId(null);
     }
   };
 
@@ -370,14 +401,13 @@ function ClientDashboard() {
               ).length,
             };
 
+            const extractedFromContent = extractCoupleNamesFromContent(invitation.content);
             const coupleDisplayName =
               invitation.couple_names && invitation.couple_names !== "New Couple"
                 ? invitation.couple_names
                 : invitation.title && invitation.title !== "New Couple"
                   ? invitation.title
-                  : (invitation.content?.couple?.partner1 && invitation.content?.couple?.partner2
-                      ? `${invitation.content.couple.partner1} ❤️ ${invitation.content.couple.partner2}`
-                      : "Wedding Invitation");
+                  : extractedFromContent || "Wedding Invitation";
 
             return (
               <div
@@ -479,6 +509,25 @@ function ClientDashboard() {
                     >
                       <Eye size={14} /> Preview
                     </a>
+
+                    {!isHosted && !isApproved && !isPending && (
+                      <button
+                        onClick={() => handleRequestPublish(invitation)}
+                        disabled={requestingPublishId === invitation.id}
+                        className="inline-flex items-center gap-2 bg-[#DCA963] hover:bg-[#C99750] text-[#141210] px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-all shadow-xs disabled:opacity-50"
+                      >
+                        {requestingPublishId === invitation.id ? (
+                          <Loader2 size={14} className="animate-spin" />
+                        ) : (
+                          <UploadCloud size={14} />
+                        )}
+                        {requestingPublishId === invitation.id
+                          ? "Sending..."
+                          : isRejected
+                            ? "Resubmit to Admin"
+                            : "Publish & Request Hosting"}
+                      </button>
+                    )}
 
                     <button
                       onClick={() => setShareModalInv(invitation)}

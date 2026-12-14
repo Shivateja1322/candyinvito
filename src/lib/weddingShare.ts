@@ -14,6 +14,26 @@ export interface WeddingShareDetails {
   customNote?: string;
 }
 
+export function extractCoupleNamesFromContent(content: any): string {
+  if (!content) return "";
+  const couple = content.couple || {};
+  const hero = content.hero || {};
+  const p1 =
+    couple.partnerA?.name ||
+    couple.partner1 ||
+    hero.groomName ||
+    "";
+  const p2 =
+    couple.partnerB?.name ||
+    couple.partner2 ||
+    hero.partner2 ||
+    "";
+
+  if (p1 && p2) return `${p1} ❤️ ${p2}`;
+  if (p1) return p1;
+  return "";
+}
+
 export function extractWeddingShareDetails(
   invitation: any,
   originUrl?: string,
@@ -32,17 +52,7 @@ export function extractWeddingShareDetails(
     "";
 
   if (!coupleNames || coupleNames === "New Couple" || coupleNames === "Wedding Invitation") {
-    const p1 = content.couple?.partner1 || content.hero?.groomName || content.hero?.brideName || "";
-    const p2 = content.couple?.partner2 || content.hero?.partner2 || "";
-    if (p1 && p2) {
-      coupleNames = `${p1} ❤️ ${p2}`;
-    } else if (p1) {
-      coupleNames = p1;
-    } else if (content.hero?.title) {
-      coupleNames = content.hero.title;
-    } else {
-      coupleNames = "Our Wedding Celebration";
-    }
+    coupleNames = extractCoupleNamesFromContent(content) || "Our Wedding Celebration";
   }
 
   // Extract primary wedding event date and time
@@ -53,12 +63,14 @@ export function extractWeddingShareDetails(
 
   const weddingDate =
     content.hero?.date ||
+    content.hero?.title ||
     primaryEvent.date ||
     content.eventsDate ||
     content.date ||
     "";
 
   const weddingTime =
+    content.hero?.auspicious_time ||
     primaryEvent.time ||
     content.hero?.time ||
     content.time ||
@@ -67,6 +79,7 @@ export function extractWeddingShareDetails(
   // Extract venue details
   const venueName =
     content.venue?.name ||
+    primaryEvent.venue_name ||
     primaryEvent.venue ||
     primaryEvent.location ||
     content.location ||
@@ -80,14 +93,17 @@ export function extractWeddingShareDetails(
 
   // Extract Google Maps URL
   let mapsUrl =
+    content.venue?.gmap_link ||
     content.venue?.mapsUrl ||
     content.venue?.mapUrl ||
     content.venue?.locationUrl ||
     primaryEvent.mapsUrl ||
     "";
 
-  if (!mapsUrl && (venueName || venueAddress)) {
-    const query = [venueName, venueAddress].filter(Boolean).join(" ");
+  if (!mapsUrl && (content.venue?.map_query || venueName || venueAddress)) {
+    const query =
+      content.venue?.map_query ||
+      [venueName, venueAddress].filter(Boolean).join(" ");
     mapsUrl = `https://maps.google.com/?q=${encodeURIComponent(query)}`;
   }
 

@@ -34,12 +34,13 @@ const serverGetPublicInvitation = createServerFn({ method: "POST" })
     }
 
     const client = createClient(url, key);
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(slug);
 
-    const { data: inv, error: invErr } = await client
-      .from("invitations")
-      .select("*")
-      .or(`slug.eq.${slug},id.eq.${slug}`)
-      .maybeSingle();
+    const { data: inv, error: invErr } = await (
+      isUuid
+        ? client.from("invitations").select("*").or(`slug.eq.${slug},id.eq.${slug}`)
+        : client.from("invitations").select("*").eq("slug", slug)
+    ).maybeSingle();
 
     if (!inv || invErr) {
       return { invitation: null, error: invErr?.message || "Invitation not found" };
@@ -122,11 +123,12 @@ function InvitationRenderer() {
       }
 
       // 2. Client fallback fetch
-      const { data: inv, error: fetchErr } = await supabase
-        .from("invitations")
-        .select("*")
-        .or(`slug.eq.${slug},id.eq.${slug}`)
-        .maybeSingle();
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(slug);
+      const { data: inv, error: fetchErr } = await (
+        isUuid
+          ? supabase.from("invitations").select("*").or(`slug.eq.${slug},id.eq.${slug}`)
+          : supabase.from("invitations").select("*").eq("slug", slug)
+      ).maybeSingle();
 
       if (inv) {
         setInvitation(inv);
@@ -149,8 +151,11 @@ function InvitationRenderer() {
 
       // 3. Check local storage fallback
       const localInvites = JSON.parse(localStorage.getItem("local_invitations") || "{}");
-      if (localInvites[slug]) {
-        setInvitation(localInvites[slug]);
+      const localMatch =
+        localInvites[slug] ||
+        Object.values(localInvites).find((i: any) => i?.slug === slug || i?.id === slug);
+      if (localMatch) {
+        setInvitation(localMatch);
         return;
       }
 
@@ -158,8 +163,11 @@ function InvitationRenderer() {
     } catch (err) {
       console.error("Fetch error:", err);
       const localInvites = JSON.parse(localStorage.getItem("local_invitations") || "{}");
-      if (localInvites[slug]) {
-        setInvitation(localInvites[slug]);
+      const localMatch =
+        localInvites[slug] ||
+        Object.values(localInvites).find((i: any) => i?.slug === slug || i?.id === slug);
+      if (localMatch) {
+        setInvitation(localMatch);
       } else {
         setError("404");
       }
@@ -180,8 +188,8 @@ function InvitationRenderer() {
         return;
       }
 
-      // 1. Submit deployment request
-      await deploymentRequestRepository.request(invitation.id, userId);
+      // 1. Submit deployment request (auto-syncing invitation to DB if needed)
+      await deploymentRequestRepository.request(invitation.id, userId, invitation);
 
       // 2. Update invitation status to Published
       await invitationRepository.update(invitation.id, { status: "Published" });

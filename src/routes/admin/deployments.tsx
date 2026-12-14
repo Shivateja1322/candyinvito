@@ -50,6 +50,8 @@ function DeploymentsPage() {
   const [rejectReason, setRejectReason] = useState("");
   const [hostId, setHostId] = useState<string | null>(null);
   const [hostDuration, setHostDuration] = useState("30");
+  const [isHosting, setIsHosting] = useState(false);
+  const [rlsAdminWarning, setRlsAdminWarning] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
 
@@ -66,10 +68,17 @@ function DeploymentsPage() {
   const fetchRequests = async () => {
     try {
       setLoading(true);
-      const [data, usersRes] = await Promise.all([
+      const [data, usersRes, adminCheckRes] = await Promise.all([
         deploymentRequestRepository.list(),
         supabase.from("users").select("id, email, name"),
+        supabase.rpc("is_admin"),
       ]);
+
+      if (adminCheckRes.data === false) {
+        setRlsAdminWarning(true);
+      } else {
+        setRlsAdminWarning(false);
+      }
 
       const userMap = new Map<string, { email: string; name: string }>();
       (usersRes.data || []).forEach((u) => userMap.set(u.id, { email: u.email, name: u.name }));
@@ -130,8 +139,8 @@ function DeploymentsPage() {
     invitationId?: string,
     reqItem?: any,
   ) => {
-    if (!window.confirm(`Host this invitation for ${hostDuration} days and make it live?`)) return;
     try {
+      setIsHosting(true);
       const hostedAt = new Date();
       const expiresAt = new Date(hostedAt.getTime() + parseInt(hostDuration) * 24 * 60 * 60 * 1000);
 
@@ -143,9 +152,7 @@ function DeploymentsPage() {
 
       // 2. Ensure invitation status is Published in database
       if (invitationId) {
-        try {
-          await invitationRepository.update(invitationId, { status: "Published" });
-        } catch {}
+        await invitationRepository.update(invitationId, { status: "Published" });
       }
 
       toast.success("Invitation is now Hosted and Live for guests!");
@@ -171,6 +178,8 @@ function DeploymentsPage() {
       });
     } catch (err: any) {
       toast.error(err.message || "Failed to host invitation.");
+    } finally {
+      setIsHosting(false);
     }
   };
 
@@ -276,6 +285,18 @@ function DeploymentsPage() {
           Showing <strong className="text-[#201814]">{filteredRequests.length}</strong> of {requests.length} requests
         </span>
       </header>
+
+      {rlsAdminWarning && (
+        <div className="bg-amber-50 border border-amber-300 text-amber-950 rounded-2xl p-4 sm:p-5 text-xs space-y-1.5 shadow-2xs">
+          <p className="font-bold uppercase tracking-wider text-amber-800">
+            Database Admin Role Not Synced
+          </p>
+          <p className="text-amber-900/80 leading-relaxed">
+            Your signed-in account does not have <code className="font-mono bg-amber-100 px-1 rounded">role = 'ADMIN'</code> in the <code className="font-mono bg-amber-100 px-1 rounded">public.users</code> table yet, so Supabase RLS may block reading or hosting deployment requests. Run{" "}
+            <code className="font-mono bg-amber-100 px-1 rounded">UPDATE public.users SET role = 'ADMIN' WHERE email = '{user?.email}';</code> in your Supabase SQL editor.
+          </p>
+        </div>
+      )}
 
       {/* Filter and Search Bar */}
       <div className="flex flex-col sm:flex-row gap-3 sm:items-center justify-between">
@@ -439,7 +460,7 @@ function DeploymentsPage() {
                           )}
 
                           {/* Action when PENDING */}
-                          {req.status === "PENDING" && rejectId !== req.id && (
+                          {req.status === "PENDING" && rejectId !== req.id && hostId !== req.id && (
                             <>
                               <button
                                 onClick={() => setRejectId(req.id)}
@@ -452,6 +473,12 @@ function DeploymentsPage() {
                                 className="px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors shadow-xs"
                               >
                                 Approve
+                              </button>
+                              <button
+                                onClick={() => setHostId(req.id)}
+                                className="px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-colors shadow-xs flex items-center gap-1.5"
+                              >
+                                <Globe size={13} /> Host Live
                               </button>
                             </>
                           )}
@@ -500,6 +527,7 @@ function DeploymentsPage() {
                               <select
                                 value={hostDuration}
                                 onChange={(e) => setHostDuration(e.target.value)}
+                                disabled={isHosting}
                                 className="text-xs bg-white border border-indigo-200 rounded-lg px-2 py-1 outline-none font-semibold"
                               >
                                 <option value="7">7 Days</option>
@@ -509,15 +537,17 @@ function DeploymentsPage() {
                               </select>
                               <button
                                 onClick={() => setHostId(null)}
+                                disabled={isHosting}
                                 className="text-xs text-black/50 hover:text-black"
                               >
                                 Cancel
                               </button>
                               <button
                                 onClick={() => handleHost(req.id, req.invitation_id, req)}
-                                className="text-xs bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-3 py-1 rounded-lg shadow-2xs"
+                                disabled={isHosting}
+                                className="text-xs bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-3 py-1 rounded-lg shadow-2xs disabled:opacity-50"
                               >
-                                Confirm
+                                {isHosting ? "Hosting..." : "Confirm"}
                               </button>
                             </div>
                           )}

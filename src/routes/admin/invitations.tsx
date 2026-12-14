@@ -1,7 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState, useEffect } from "react";
 import { supabase } from "../../lib/supabase";
-import { invitationRepository } from "../../lib/repositories";
+import { useAuth } from "../../lib/auth-context";
+import {
+  invitationRepository,
+  deploymentRequestRepository,
+} from "../../lib/repositories";
 import { toast } from "sonner";
 import {
   Loader2,
@@ -15,25 +19,37 @@ import {
   Mail,
   Calendar,
   Layers,
+  Globe,
 } from "lucide-react";
-import { Invitation } from "../../lib/types";
+import { Invitation, DeploymentRequest } from "../../lib/types";
 
 export const Route = createFileRoute("/admin/invitations")({
   component: InvitationsPage,
 });
 
 function InvitationsPage() {
+  const { user } = useAuth();
   const [invitations, setInvitations] = useState<Invitation[]>([]);
+  const [deploymentReqs, setDeploymentReqs] = useState<Record<string, DeploymentRequest>>({});
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [isDeleting, setIsDeleting] = useState<string | null>(null);
+  const [isHostingId, setIsHostingId] = useState<string | null>(null);
 
   const fetchInvitations = async () => {
     try {
       setLoading(true);
-      const data = await invitationRepository.list();
+      const [data, reqs] = await Promise.all([
+        invitationRepository.list(),
+        deploymentRequestRepository.list().catch(() => [] as DeploymentRequest[]),
+      ]);
       setInvitations(data);
+      const reqMap: Record<string, DeploymentRequest> = {};
+      reqs.forEach((r) => {
+        if (!reqMap[r.invitation_id]) reqMap[r.invitation_id] = r;
+      });
+      setDeploymentReqs(reqMap);
     } catch (err: any) {
       toast.error(err.message || "Failed to load invitations");
     } finally {
@@ -78,15 +94,60 @@ function InvitationsPage() {
     }
   };
 
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-    toast.success("Link copied to clipboard!");
+  const handleDirectHost = async (inv: Invitation) => {
+    if (!user) return;
+    if (!window.confirm(`Host "${inv.couple_names || inv.title || inv.slug}" live for 30 days?`)) {
+      return;
+    }
+    setIsHostingId(inv.id);
+    try {
+      const hostedReq = await deploymentRequestRepository.hostInvitationDirect(inv, user.id, 30);
+      setDeploymentReqs((prev) => ({ ...prev, [inv.id]: hostedReq }));
+      setInvitations((prev) =>
+        prev.map((i) => (i.id === inv.id ? { ...i, status: "Published" } : i)),
+      );
+      toast.success(`"${inv.couple_names || inv.slug}" is now Hosted & Live!`);
+    } catch (err: any) {
+      toast.error(err.message || "Failed to host invitation.");
+    } finally {
+      setIsHostingId(null);
+    }
+  };
+
+  const copyToClipboard = async (text: string) => {
+    if (!text) return;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        toast.success("Link copied to clipboard!");
+        return;
+      }
+    } catch (e) {}
+    try {
+      const textArea = document.createElement("textarea");
+      textArea.value = text;
+      textArea.style.position = "fixed";
+      textArea.style.left = "-999999px";
+      document.body.appendChild(textArea);
+      textArea.focus();
+      textArea.select();
+      document.execCommand("copy");
+      document.body.removeChild(textArea);
+      toast.success("Link copied to clipboard!");
+    } catch {
+      toast.error("Failed to copy link.");
+    }
   };
 
   const filtered = invitations.filter((inv) => {
+    const depReq = deploymentReqs[inv.id];
     if (statusFilter !== "ALL") {
-      const invStatus = (inv.status || "Draft").toUpperCase();
-      if (invStatus !== statusFilter.toUpperCase()) return false;
+      if (statusFilter === "HOSTED") {
+        if (depReq?.status !== "HOSTED") return false;
+      } else {
+        const invStatus = (inv.status || "Draft").toUpperCase();
+        if (invStatus !== statusFilter.toUpperCase()) return false;
+      }
     }
     if (searchTerm) {
       const term = searchTerm.toLowerCase();
@@ -185,8 +246,9 @@ function InvitationsPage() {
                 {filtered.map((inv) => {
                   const previewUrl = `/i/${inv.slug}?mode=preview`;
                   const publicUrl = `${typeof window !== "undefined" ? window.location.origin : ""}/i/${inv.slug}`;
+                  const depReq = deploymentReqs[inv.id];
+                  const isHosted = depReq?.status === "HOSTED" || (inv.status || "").toLowerCase() === "hosted";
                   const isPublished = (inv.status || "").toLowerCase() === "published";
-                  const isHosted = (inv.status || "").toLowerCase() === "hosted";
 
                   return (
                     <tr key={inv.id} className="hover:bg-[#FAF9F6]/60 transition-colors">
@@ -210,12 +272,18 @@ function InvitationsPage() {
                           className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
                             isHosted
                               ? "bg-indigo-100 text-indigo-800 border border-indigo-200"
-                              : isPublished
-                                ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
-                                : "bg-amber-100 text-amber-800 border border-amber-200"
+                              : depReq?.status === "PENDING"
+                                ? "bg-amber-100 text-amber-800 border border-amber-200"
+                                : isPublished
+                                  ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                                  : "bg-gray-100 text-gray-700 border border-gray-200"
                           }`}
                         >
-                          {inv.status || "Draft"}
+                          {isHosted
+                            ? "Hosted & Live"
+                            : depReq?.status === "PENDING"
+                              ? "Pending Host"
+                              : inv.status || "Draft"}
                         </span>
                       </td>
                       <td className="px-5 py-4 text-xs text-[#201814]/70 font-medium">
@@ -237,6 +305,24 @@ function InvitationsPage() {
                           >
                             <Eye size={13} /> <span className="hidden sm:inline">Preview</span>
                           </a>
+
+                          {!isHosted && (
+                            <button
+                              onClick={() => handleDirectHost(inv)}
+                              disabled={isHostingId === inv.id}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-all shadow-2xs disabled:opacity-50"
+                              title="Host Invitation Live for Guests"
+                            >
+                              {isHostingId === inv.id ? (
+                                <Loader2 size={13} className="animate-spin" />
+                              ) : (
+                                <Globe size={13} />
+                              )}
+                              <span className="hidden sm:inline">
+                                {isHostingId === inv.id ? "Hosting..." : "Host Live"}
+                              </span>
+                            </button>
+                          )}
 
                           {/* Copy Public Link */}
                           <button

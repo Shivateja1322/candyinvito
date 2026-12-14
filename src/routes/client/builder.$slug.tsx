@@ -169,6 +169,7 @@ function ClientBuilder() {
   }, [saveStatus]);
 
   const saveRevision = useRef(0);
+  const manualTitleOverride = useRef(false);
 
   // Local Storage Safety Backup
   useEffect(() => {
@@ -177,43 +178,69 @@ function ClientBuilder() {
     }
   }, [invitationRecord, saveStatus, slug]);
 
-  const saveToDb = useCallback(async (recordToSave: Invitation) => {
-    if (!recordToSave) return;
+  const saveToDb = useCallback(async (recordToSave: Invitation, options?: { throwOnError?: boolean }): Promise<Invitation | null> => {
+    if (!recordToSave) return null;
     const currentRevision = ++saveRevision.current;
     
-    // Auto-extract couple names from content if present
-    const p1 = recordToSave.content?.couple?.partner1 || recordToSave.content?.hero?.groomName || "";
-    const p2 = recordToSave.content?.couple?.partner2 || recordToSave.content?.hero?.partner2 || "";
+    // Auto-extract couple names from content (templates store partnerA.name / partnerB.name)
+    const contentAny = (recordToSave.content || {}) as any;
+    const p1 = contentAny?.couple?.partnerA?.name || contentAny?.couple?.partner1 || contentAny?.hero?.groomName || "";
+    const p2 = contentAny?.couple?.partnerB?.name || contentAny?.couple?.partner2 || contentAny?.hero?.partner2 || "";
     let extractedNames = recordToSave.couple_names;
-    if (p1 && p2) {
-      extractedNames = `${p1} & ${p2}`;
-    } else if (p1) {
-      extractedNames = p1;
-    } else if (recordToSave.content?.hero?.title) {
-      extractedNames = recordToSave.content.hero.title;
+
+    if (!manualTitleOverride.current || !extractedNames || extractedNames === "New Couple" || extractedNames === "Wedding Invitation") {
+      if (p1 && p2) {
+        extractedNames = `${p1} & ${p2}`;
+      } else if (p1 && (!extractedNames || extractedNames === "New Couple" || extractedNames === "Wedding Invitation")) {
+        extractedNames = p1;
+      }
+    }
+
+    // Upgrade generic "wedding-..." slug to include couple name once couple names are known
+    let nextSlug = recordToSave.slug;
+    if (
+      nextSlug?.startsWith("wedding-") &&
+      extractedNames &&
+      extractedNames !== "New Couple" &&
+      extractedNames !== "Wedding Invitation"
+    ) {
+      nextSlug = generateSlugFromNames(extractedNames);
     }
 
     try {
       setSaveStatus("saving");
-      await invitationRepository.update(recordToSave.id, {
+      const updated = await invitationRepository.update(recordToSave.id, {
         content: recordToSave.content,
         template_id: recordToSave.template_id,
-        couple_names: extractedNames,
-        title: extractedNames,
+        couple_names: extractedNames || "Wedding Invitation",
+        ...(nextSlug && nextSlug !== recordToSave.slug ? { slug: nextSlug } : {}),
+        ...(recordToSave.status ? { status: recordToSave.status } : {}),
       });
       
       if (saveRevision.current === currentRevision) {
         setSaveStatus("saved");
+        setInvitationRecord(updated);
+        setEditedTitle(updated.couple_names || "Wedding Invitation");
         localStorage.removeItem(`candyinvito:draft:${slug}`);
+        if (updated.slug && updated.slug !== slug) {
+          localStorage.removeItem(`candyinvito:draft:${updated.slug}`);
+          navigate({ to: `/client/builder/${updated.slug}` as any, replace: true });
+        }
       }
+      return updated;
     } catch (err: any) {
       if (saveRevision.current === currentRevision) {
-        console.error(err);
-        setSaveStatus(err?.message?.includes("column") || err?.message?.includes("PGRST204") || err?.code === "PGRST204" ? "db_error" : "unsaved");
-        toast.error(err?.message || "Failed to save changes.");
+        console.error("Save error:", err);
+        const msg = err?.message || "Failed to save changes.";
+        setSaveStatus(msg.includes("column") || msg.includes("PGRST204") || err?.code === "PGRST204" ? "db_error" : "unsaved");
+        toast.error(msg);
       }
+      if (options?.throwOnError) {
+        throw err;
+      }
+      return null;
     }
-  }, [slug]);
+  }, [slug, navigate]);
 
   const updateData = useCallback((path: string, value: any) => {
     setInvitationRecord((prev) => {
@@ -339,26 +366,38 @@ function ClientBuilder() {
     if (!invitationRecord || !user) return;
     try {
       setSaveStatus("saving");
-      await saveToDb({
-        ...invitationRecord,
-        status: "Published",
-      } as any);
-      await deploymentRequestRepository.request(invitationRecord.id, user.id);
-      await invitationRepository.update(invitationRecord.id, { status: "Published" });
+      const savedInv = await saveToDb(
+        {
+          ...invitationRecord,
+          status: "Published",
+        } as any,
+        { throwOnError: true },
+      );
+
+      const targetInv = savedInv || invitationRecord;
+      await deploymentRequestRepository.request(targetInv.id, user.id, targetInv);
+      await invitationRepository.update(targetInv.id, { status: "Published" });
       setSaveStatus("saved");
-      toast.success("Deployment Request Submitted!", { 
-        description: "Your invitation is published and submitted to the admin for custom hosting.",
-        duration: 5000 
+      toast.success("Publish request sent to Admin!", {
+        description: "Your invitation is published and queued in Admin Deployments for hosting.",
+        duration: 5000,
       });
     } catch (err: any) {
-      if (err.message?.includes("already pending")) {
+      const msg = err?.message || "Failed to submit deployment request.";
+      if (msg.includes("already pending")) {
         toast.info("A deployment request is already pending review with the admin.");
         setSaveStatus("saved");
-      } else if (err.message?.includes('violates row-level security')) {
-        toast.error("Your database doesn't have the deployment_requests table or policies set up.");
+      } else if (msg.includes("already hosted")) {
+        toast.success("Changes saved! Your invitation is already hosted and live.");
+        setSaveStatus("saved");
+      } else if (msg.includes("already approved")) {
+        toast.info("Your deployment request is already approved and awaiting admin hosting.");
+        setSaveStatus("saved");
+      } else if (msg.includes("row-level security") || msg.includes("RLS")) {
+        toast.error(msg);
         setSaveStatus("unsaved");
       } else {
-        toast.error(err?.message || "Failed to submit deployment request.");
+        toast.error(msg);
         setSaveStatus("unsaved");
       }
     }
@@ -489,12 +528,14 @@ function ClientBuilder() {
                   onClick={() => {
                     setIsEditingTitle(false);
                     if (editedTitle.trim()) {
+                      manualTitleOverride.current = true;
+                      const trimmed = editedTitle.trim();
                       setInvitationRecord((prev) =>
                         prev
                           ? {
                               ...prev,
-                              couple_names: editedTitle.trim(),
-                              title: editedTitle.trim(),
+                              couple_names: trimmed,
+                              title: trimmed,
                             }
                           : prev,
                       );

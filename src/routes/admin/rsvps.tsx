@@ -44,7 +44,7 @@ function RsvpsPage() {
     const csvRows = [headers.join(",")];
     for (const r of rsvps) {
       const date = r.created_at ? new Date(r.created_at).toLocaleDateString() : (r.submittedAt ? new Date(r.submittedAt).toLocaleDateString() : "");
-      const invTitle = r.invitation?.title || r.invitationId || "";
+      const invTitle = r.invitation?.couple_names || r.invitation?.title || r.invitationId || "";
       const name = r.guest_name || r.guestName || "";
       const status = r.status || (r.attending ? "ATTENDING" : "NOT_ATTENDING");
       const count = r.guests_count || r.guestCount || 1;
@@ -153,7 +153,7 @@ function RsvpsPage() {
                         </div>
                       </td>
                       <td className="px-5 py-4 text-xs font-semibold text-[#201814]">
-                        {req.invitation?.title || req.invitationId || "Wedding"}
+                        {req.invitation?.couple_names || req.invitation?.title || req.invitationId || "Wedding"}
                       </td>
                       <td className="px-5 py-4">
                         <span

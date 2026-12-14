@@ -91,13 +91,18 @@ function ClientDeploymentsPage() {
     if (!user) return;
     try {
       setRequestingId(invId);
-      await deploymentRequestRepository.request(invId, user.id);
+      const targetInv = invitations.find((i) => i.id === invId);
+      await deploymentRequestRepository.request(invId, user.id, targetInv);
       await invitationRepository.update(invId, { status: "Published" });
-      toast.success("Deployment requested! Your invitation was submitted for admin hosting.");
+      toast.success("Publish request sent to Admin! Your invitation is queued for hosting.");
       fetchData();
     } catch (err: any) {
       if (err.message?.includes("already pending")) {
         toast.info("A deployment request is already pending for this invitation.");
+      } else if (err.message?.includes("already hosted")) {
+        toast.info("This invitation is already hosted and live.");
+      } else if (err.message?.includes("already approved")) {
+        toast.info("This deployment request is already approved and awaiting admin hosting.");
       } else {
         toast.error(err.message || "Failed to request deployment");
       }
