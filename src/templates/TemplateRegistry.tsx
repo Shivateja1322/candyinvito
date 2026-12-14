@@ -1,4 +1,4 @@
-import React from "react";
+import React, { createContext, useContext } from "react";
 import { Loader2 } from "lucide-react";
 
 import RoyalHeritage from "./RoyalHeritage";
@@ -7,6 +7,7 @@ import GardenReverie from "./GardenReverie";
 import MediterraneanElan from "./MediterraneanElan";
 import ContemporaryNoir from "./ContemporaryNoir";
 import { canonicalSections, ThemeSchema, ThemeSection, TemplateControl } from "./CanonicalSections";
+import { BuilderProvider, useBuilder } from "../components/builder";
 
 const templates: Record<string, React.ComponentType<{ data: any; invitationId?: string }>> = {
   "royal-heritage": RoyalHeritage,
@@ -30,12 +31,35 @@ export function TemplateRenderer({
   mode?: EditorMode;
 }) {
   const Template = templates[templateId] || RoyalHeritage;
+  const builderCtx = useBuilder();
+  const hasBuilderData =
+    builderCtx &&
+    builderCtx.data &&
+    Object.keys(builderCtx.data).length > 0;
 
-  return (
+  const content = (
     <div className="w-full h-full animate-in fade-in duration-500 relative">
       <Template data={data} invitationId={invitationId} />
     </div>
   );
+
+  // Ensure public & standalone views still provide invitation content to EditableText / EditableImage
+  if (!builderCtx.isBuilderMode && !hasBuilderData && data) {
+    return (
+      <BuilderProvider
+        isBuilderMode={false}
+        activeSection=""
+        setActiveSection={() => {}}
+        updateData={() => {}}
+        data={data}
+        invitationId={invitationId}
+      >
+        {content}
+      </BuilderProvider>
+    );
+  }
+
+  return content;
 }
 
 export type { ThemeSchema, ThemeSection, TemplateControl };
@@ -70,7 +94,7 @@ export const themeCapabilities: Record<string, ThemeSchema> = {
     name: "Mediterranean Élan",
     description: "Architectural coastal destination wedding",
     styleCategory: "Destination",
-    thumbnail: "https://images.unsplash.com/photo-1532442488836-8c2020e98585?auto=format&fit=crop&q=80&w=800",
+    thumbnail: "https://images.unsplash.com/photo-1519741497674-611481863552?auto=format&fit=crop&q=80&w=800",
     sections: canonicalSections,
   },
   "contemporary-noir": {

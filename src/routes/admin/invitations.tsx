@@ -5,7 +5,9 @@ import { useAuth } from "../../lib/auth-context";
 import {
   invitationRepository,
   deploymentRequestRepository,
+  hostedDeploymentRepository,
 } from "../../lib/repositories";
+import { resolvePublicSiteOrigin, resolvePublishingStatus } from "../../lib/publishing";
 import { toast } from "sonner";
 import {
   Loader2,
@@ -21,7 +23,7 @@ import {
   Layers,
   Globe,
 } from "lucide-react";
-import { Invitation, DeploymentRequest } from "../../lib/types";
+import { HostedDeployment, Invitation, DeploymentRequest } from "../../lib/types";
 
 export const Route = createFileRoute("/admin/invitations")({
   component: InvitationsPage,
@@ -31,25 +33,43 @@ function InvitationsPage() {
   const { user } = useAuth();
   const [invitations, setInvitations] = useState<Invitation[]>([]);
   const [deploymentReqs, setDeploymentReqs] = useState<Record<string, DeploymentRequest>>({});
+  const [hostedDeployments, setHostedDeployments] = useState<Record<string, HostedDeployment>>({});
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [isDeleting, setIsDeleting] = useState<string | null>(null);
   const [isHostingId, setIsHostingId] = useState<string | null>(null);
+  const [durationPickerInvId, setDurationPickerInvId] = useState<string | null>(null);
+  const [hostDuration, setHostDuration] = useState("90");
+  const [customDays, setCustomDays] = useState("14");
+
+  const getSelectedDurationDays = () => {
+    const raw =
+      hostDuration === "custom"
+        ? parseInt(customDays, 10)
+        : parseInt(hostDuration, 10);
+    return Number.isFinite(raw) && raw > 0 ? Math.min(raw, 3650) : 90;
+  };
 
   const fetchInvitations = async () => {
     try {
       setLoading(true);
-      const [data, reqs] = await Promise.all([
+      const [data, reqs, deps] = await Promise.all([
         invitationRepository.list(),
         deploymentRequestRepository.list().catch(() => [] as DeploymentRequest[]),
+        hostedDeploymentRepository.list().catch(() => [] as HostedDeployment[]),
       ]);
       setInvitations(data);
       const reqMap: Record<string, DeploymentRequest> = {};
       reqs.forEach((r) => {
         if (!reqMap[r.invitation_id]) reqMap[r.invitation_id] = r;
       });
+      const depMap: Record<string, HostedDeployment> = {};
+      deps.forEach((d) => {
+        if (!depMap[d.invitation_id]) depMap[d.invitation_id] = d;
+      });
       setDeploymentReqs(reqMap);
+      setHostedDeployments(depMap);
     } catch (err: any) {
       toast.error(err.message || "Failed to load invitations");
     } finally {
@@ -94,21 +114,30 @@ function InvitationsPage() {
     }
   };
 
-  const handleDirectHost = async (inv: Invitation) => {
-    if (!user) return;
-    if (!window.confirm(`Host "${inv.couple_names || inv.title || inv.slug}" live for 30 days?`)) {
-      return;
-    }
+  const handleDirectHost = async (inv: Invitation, durationOverride?: number) => {
+    if (!user || isHostingId) return;
+    const durationDays = durationOverride || getSelectedDurationDays();
+    const vercelOrigin = resolvePublicSiteOrigin();
     setIsHostingId(inv.id);
     try {
-      const hostedReq = await deploymentRequestRepository.hostInvitationDirect(inv, user.id, 30);
-      setDeploymentReqs((prev) => ({ ...prev, [inv.id]: hostedReq }));
-      setInvitations((prev) =>
-        prev.map((i) => (i.id === inv.id ? { ...i, status: "Published" } : i)),
-      );
-      toast.success(`"${inv.couple_names || inv.slug}" is now Hosted & Live!`);
+      const res = await deploymentRequestRepository.approveAndDeploy({
+        ...(deploymentReqs[inv.id]?.id ? { requestId: deploymentReqs[inv.id]!.id } : {}),
+        invitationId: inv.id,
+        durationDays,
+        origin: vercelOrigin,
+      });
+      if (!res.ok) {
+        toast.error(res.error || "Deployment failed during verification.");
+        await fetchInvitations();
+        return;
+      }
+      setDurationPickerInvId(null);
+      await fetchInvitations();
+      toast.success(`"${inv.couple_names || inv.slug}" is now Live on Vercel for ${durationDays} days!`, {
+        description: res.publicUrl || undefined,
+      });
     } catch (err: any) {
-      toast.error(err.message || "Failed to host invitation.");
+      toast.error(err.message || "Failed to deploy invitation.");
     } finally {
       setIsHostingId(null);
     }
@@ -141,12 +170,18 @@ function InvitationsPage() {
 
   const filtered = invitations.filter((inv) => {
     const depReq = deploymentReqs[inv.id];
+    const dep = hostedDeployments[inv.id];
+    const summary = resolvePublishingStatus(inv, depReq, dep);
     if (statusFilter !== "ALL") {
       if (statusFilter === "HOSTED") {
-        if (depReq?.status !== "HOSTED") return false;
+        if (!summary.isLive) return false;
+      } else if (statusFilter === "PENDING") {
+        if (summary.state !== "PENDING_APPROVAL") return false;
       } else {
         const invStatus = (inv.status || "Draft").toUpperCase();
-        if (invStatus !== statusFilter.toUpperCase()) return false;
+        if (invStatus !== statusFilter.toUpperCase() && summary.state !== statusFilter.toUpperCase()) {
+          return false;
+        }
       }
     }
     if (searchTerm) {
@@ -200,8 +235,8 @@ function InvitationsPage() {
         >
           <option value="ALL">All Statuses</option>
           <option value="DRAFT">Draft</option>
-          <option value="PUBLISHED">Published</option>
-          <option value="HOSTED">Hosted / Live</option>
+          <option value="PENDING">Pending Approval</option>
+          <option value="HOSTED">Published & Live</option>
         </select>
       </div>
 
@@ -245,10 +280,15 @@ function InvitationsPage() {
               <tbody className="divide-y divide-[#201814]/5">
                 {filtered.map((inv) => {
                   const previewUrl = `/i/${inv.slug}?mode=preview`;
-                  const publicUrl = `${typeof window !== "undefined" ? window.location.origin : ""}/i/${inv.slug}`;
                   const depReq = deploymentReqs[inv.id];
-                  const isHosted = depReq?.status === "HOSTED" || (inv.status || "").toLowerCase() === "hosted";
-                  const isPublished = (inv.status || "").toLowerCase() === "published";
+                  const dep = hostedDeployments[inv.id];
+                  const summary = resolvePublishingStatus(inv, depReq, dep);
+                  const publicUrl = summary.publicUrl || "";
+                  const isHosted = summary.state === "PUBLISHED";
+                  const canAdminDeploy =
+                    !isHosted &&
+                    summary.state !== "REJECTED" &&
+                    summary.state !== "DEPLOYING";
 
                   return (
                     <tr key={inv.id} className="hover:bg-[#FAF9F6]/60 transition-colors">
@@ -258,7 +298,7 @@ function InvitationsPage() {
                             {inv.couple_names || inv.title || "Untitled Wedding"}
                           </span>
                           <span className="text-xs text-[#201814]/50 font-mono mt-0.5">
-                            /{inv.slug}
+                            /{inv.slug} · ID: {inv.id.substring(0, 8)}
                           </span>
                         </div>
                       </td>
@@ -271,19 +311,16 @@ function InvitationsPage() {
                         <span
                           className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
                             isHosted
-                              ? "bg-indigo-100 text-indigo-800 border border-indigo-200"
-                              : depReq?.status === "PENDING"
+                              ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                              : summary.state === "PENDING_APPROVAL"
                                 ? "bg-amber-100 text-amber-800 border border-amber-200"
-                                : isPublished
-                                  ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                                : summary.state === "REJECTED" ||
+                                    summary.state === "DEPLOYMENT_FAILED"
+                                  ? "bg-rose-100 text-rose-800 border border-rose-200"
                                   : "bg-gray-100 text-gray-700 border border-gray-200"
                           }`}
                         >
-                          {isHosted
-                            ? "Hosted & Live"
-                            : depReq?.status === "PENDING"
-                              ? "Pending Host"
-                              : inv.status || "Draft"}
+                          {summary.label}
                         </span>
                       </td>
                       <td className="px-5 py-4 text-xs text-[#201814]/70 font-medium">
@@ -306,32 +343,82 @@ function InvitationsPage() {
                             <Eye size={13} /> <span className="hidden sm:inline">Preview</span>
                           </a>
 
-                          {!isHosted && (
+                          {canAdminDeploy && durationPickerInvId !== inv.id && (
                             <button
-                              onClick={() => handleDirectHost(inv)}
-                              disabled={isHostingId === inv.id}
+                              onClick={() => setDurationPickerInvId(inv.id)}
+                              disabled={!!isHostingId}
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-all shadow-2xs disabled:opacity-50"
-                              title="Host Invitation Live for Guests"
+                              title="Select duration & deploy to Vercel"
                             >
-                              {isHostingId === inv.id ? (
-                                <Loader2 size={13} className="animate-spin" />
-                              ) : (
-                                <Globe size={13} />
-                              )}
+                              <Globe size={13} />
                               <span className="hidden sm:inline">
-                                {isHostingId === inv.id ? "Hosting..." : "Host Live"}
+                                {summary.state === "DEPLOYMENT_FAILED"
+                                  ? "Retry Deploy"
+                                  : summary.isExpired
+                                    ? "Extend Live"
+                                    : "Deploy Live"}
                               </span>
                             </button>
                           )}
 
-                          {/* Copy Public Link */}
-                          <button
-                            onClick={() => copyToClipboard(publicUrl)}
-                            className="p-2 text-black/50 hover:text-black hover:bg-black/5 rounded-xl transition-colors"
-                            title="Copy Public Link"
-                          >
-                            <Copy size={14} />
-                          </button>
+                          {durationPickerInvId === inv.id && (
+                            <div className="flex items-center gap-1.5 bg-indigo-50 border border-indigo-200 p-1.5 rounded-xl">
+                              <select
+                                value={hostDuration}
+                                onChange={(e) => setHostDuration(e.target.value)}
+                                disabled={isHostingId === inv.id}
+                                className="text-[11px] bg-white border border-indigo-200 rounded-lg px-2 py-1 outline-none font-semibold"
+                              >
+                                <option value="1">1d</option>
+                                <option value="7">7d</option>
+                                <option value="14">14d</option>
+                                <option value="30">30d</option>
+                                <option value="90">90d</option>
+                                <option value="180">180d</option>
+                                <option value="365">1y</option>
+                                <option value="custom">Custom</option>
+                              </select>
+                              {hostDuration === "custom" && (
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={3650}
+                                  value={customDays}
+                                  onChange={(e) => setCustomDays(e.target.value)}
+                                  disabled={isHostingId === inv.id}
+                                  className="w-14 text-[11px] bg-white border border-indigo-200 rounded-lg px-1.5 py-1 outline-none font-semibold"
+                                />
+                              )}
+                              <button
+                                onClick={() => setDurationPickerInvId(null)}
+                                disabled={isHostingId === inv.id}
+                                className="text-[11px] text-black/50 hover:text-black px-1"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                onClick={() => handleDirectHost(inv)}
+                                disabled={isHostingId === inv.id}
+                                className="text-[11px] bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-2.5 py-1 rounded-lg disabled:opacity-50 flex items-center gap-1"
+                              >
+                                {isHostingId === inv.id && (
+                                  <Loader2 size={11} className="animate-spin" />
+                                )}
+                                {isHostingId === inv.id ? "Deploying..." : "Deploy"}
+                              </button>
+                            </div>
+                          )}
+
+                          {/* Copy Public Link ONLY when truly published/live */}
+                          {isHosted && publicUrl && (
+                            <button
+                              onClick={() => copyToClipboard(publicUrl)}
+                              className="p-2 text-black/50 hover:text-black hover:bg-black/5 rounded-xl transition-colors"
+                              title="Copy Public Link"
+                            >
+                              <Copy size={14} />
+                            </button>
+                          )}
 
                           {/* Delete Invitation */}
                           <button

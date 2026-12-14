@@ -5,8 +5,11 @@ import { useAuth } from "../../lib/auth-context";
 import {
   invitationRepository,
   deploymentRequestRepository,
+  hostedDeploymentRepository,
   generateSlugFromNames,
 } from "../../lib/repositories";
+import { resolvePublishingStatus } from "../../lib/publishing";
+import { HostedDeployment, Invitation, DeploymentRequest } from "../../lib/types";
 import {
   CalendarHeart,
   Plus,
@@ -32,7 +35,6 @@ import {
 import { extractCoupleNamesFromContent } from "../../lib/weddingShare";
 import { toast } from "sonner";
 import { themeCapabilities } from "../../templates/TemplateRegistry";
-import { Invitation, DeploymentRequest } from "../../lib/types";
 import { WeddingShareModal } from "../../components/premium/WeddingShareModal";
 import {
   Dialog,
@@ -54,6 +56,7 @@ function ClientDashboard() {
   const [invitations, setInvitations] = useState<Invitation[]>([]);
   const [rsvps, setRsvps] = useState<Record<string, any[]>>({});
   const [deploymentReqs, setDeploymentReqs] = useState<Record<string, DeploymentRequest>>({});
+  const [hostedDeployments, setHostedDeployments] = useState<Record<string, HostedDeployment>>({});
   const [loading, setLoading] = useState(true);
   const [selectedDrafts, setSelectedDrafts] = useState<string[]>([]);
 
@@ -74,13 +77,15 @@ function ClientDashboard() {
       const invs = await invitationRepository.listByClient(user.id);
       setInvitations(invs);
 
-      // Fetch RSVPs and deployment requests for all invitations
+      // Fetch RSVPs, deployment requests, and hosted deployments
       const rsvpMap: Record<string, any[]> = {};
       const reqMap: Record<string, DeploymentRequest> = {};
+      const depMap: Record<string, HostedDeployment> = {};
 
-      const [rsvpsRes, reqsRes] = await Promise.all([
+      const [rsvpsRes, reqsRes, depsRes] = await Promise.all([
         supabase.from("rsvps").select("*"),
         deploymentRequestRepository.list(user.id),
+        hostedDeploymentRepository.list(),
       ]);
 
       (rsvpsRes.data || []).forEach((r) => {
@@ -89,11 +94,16 @@ function ClientDashboard() {
       });
 
       reqsRes.forEach((req) => {
-        reqMap[req.invitation_id] = req;
+        if (!reqMap[req.invitation_id]) reqMap[req.invitation_id] = req;
+      });
+
+      depsRes.forEach((dep) => {
+        if (!depMap[dep.invitation_id]) depMap[dep.invitation_id] = dep;
       });
 
       setRsvps(rsvpMap);
       setDeploymentReqs(reqMap);
+      setHostedDeployments(depMap);
     } catch (err) {
       console.error("Dashboard error:", err);
     } finally {
@@ -113,6 +123,11 @@ function ClientDashboard() {
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "deployment_requests" },
+        () => loadDashboardData(),
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "deployments" },
         () => loadDashboardData(),
       )
       .on("postgres_changes", { event: "*", schema: "public", table: "rsvps" }, () =>
@@ -204,24 +219,31 @@ function ClientDashboard() {
   };
 
   const handleRequestPublish = async (invitation: Invitation) => {
-    if (!user) return;
+    if (!user || requestingPublishId) return;
     setRequestingPublishId(invitation.id);
     try {
-      const req = await deploymentRequestRepository.request(invitation.id, user.id, invitation);
-      await invitationRepository.update(invitation.id, { status: "Published" });
-      setDeploymentReqs((prev) => ({ ...prev, [invitation.id]: req }));
-      setInvitations((prev) =>
-        prev.map((i) => (i.id === invitation.id ? { ...i, status: "Published" } : i)),
+      const res = await deploymentRequestRepository.submitPublishRequest(
+        invitation.id,
+        user.id,
+        invitation,
       );
-      toast.success("Publish request sent to Admin! Track approval in Deployments.");
-    } catch (err: any) {
-      if (err.message?.includes("already pending")) {
-        toast.info("A deployment request is already pending review with the admin.");
-      } else if (err.message?.includes("already hosted")) {
-        toast.info("This invitation is already hosted and live.");
-      } else {
-        toast.error(err.message || "Failed to submit publish request.");
+      if (res.request) {
+        setDeploymentReqs((prev) => ({ ...prev, [invitation.id]: res.request }));
       }
+      if (res.invitation) {
+        setInvitations((prev) =>
+          prev.map((i) => (i.id === invitation.id ? res.invitation : i)),
+        );
+      }
+      if (res.deduplicated) {
+        toast.info("A publishing request is already pending admin review.");
+      } else {
+        toast.success(
+          "Publish request submitted for admin approval! Your live guest link will appear once deployed.",
+        );
+      }
+    } catch (err: any) {
+      toast.error(err.message || "Failed to submit publish request.");
     } finally {
       setRequestingPublishId(null);
     }
@@ -257,7 +279,11 @@ function ClientDashboard() {
   };
 
   const totalRsvps = Object.values(rsvps).reduce((sum, list) => sum + list.length, 0);
-  const hostedCount = Object.values(deploymentReqs).filter((r) => r.status === "HOSTED").length;
+  const hostedCount = invitations.filter(
+    (inv) =>
+      resolvePublishingStatus(inv, deploymentReqs[inv.id], hostedDeployments[inv.id])
+        .state === "PUBLISHED",
+  ).length;
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-8 animate-fade-in font-sans pb-16">
@@ -380,13 +406,16 @@ function ClientDashboard() {
             };
             const invRsvps = rsvps[invitation.id] || [];
             const req = deploymentReqs[invitation.id];
+            const dep = hostedDeployments[invitation.id];
+            const publishing = resolvePublishingStatus(invitation, req, dep);
 
-            const isHosted = req?.status === "HOSTED";
-            const isApproved = req?.status === "APPROVED";
-            const isPending = req?.status === "PENDING";
-            const isRejected = req?.status === "REJECTED";
+            const isHosted = publishing.state === "PUBLISHED";
+            const isApproved = publishing.state === "APPROVED" || publishing.state === "DEPLOYING";
+            const isPending = publishing.state === "PENDING_APPROVAL";
+            const isRejected = publishing.state === "REJECTED";
+            const isFailed = publishing.state === "DEPLOYMENT_FAILED";
 
-            const publicUrl = `${typeof window !== "undefined" ? window.location.origin : ""}/i/${invitation.slug}`;
+            const publicUrl = publishing.publicUrl || "";
             const previewUrl = `/i/${invitation.slug}?mode=preview`;
 
             const stats = {
@@ -435,12 +464,12 @@ function ClientDashboard() {
                         <span
                           className={`inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full ${
                             isHosted
-                              ? "bg-indigo-100 text-indigo-800 border border-indigo-200"
+                              ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
                               : isApproved
-                                ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                                ? "bg-indigo-100 text-indigo-800 border border-indigo-200"
                                 : isPending
                                   ? "bg-amber-100 text-amber-800 border border-amber-200"
-                                  : isRejected
+                                  : isRejected || isFailed
                                     ? "bg-rose-100 text-rose-800 border border-rose-200"
                                     : "bg-gray-100 text-gray-700 border border-gray-200"
                           }`}
@@ -448,16 +477,8 @@ function ClientDashboard() {
                           {isHosted && <Globe size={10} />}
                           {isApproved && <CheckCircle2 size={10} />}
                           {isPending && <Clock size={10} />}
-                          {isRejected && <XCircle size={10} />}
-                          {isHosted
-                            ? "Hosted & Live"
-                            : isApproved
-                              ? "Approved — Provisioning"
-                              : isPending
-                                ? "Pending Admin Approval"
-                                : isRejected
-                                  ? "Revision Requested"
-                                  : "Draft"}
+                          {(isRejected || isFailed) && <XCircle size={10} />}
+                          {publishing.label}
                         </span>
                       </div>
 
@@ -492,6 +513,22 @@ function ClientDashboard() {
                 </div>
 
                 <div className="p-6 sm:p-8 space-y-6">
+                  {(isRejected || isFailed || isPending) && (
+                    <div
+                      className={`rounded-2xl px-4 py-3 text-xs border ${
+                        isRejected || isFailed
+                          ? "bg-rose-50 text-rose-900 border-rose-200"
+                          : "bg-amber-50 text-amber-900 border-amber-200"
+                      }`}
+                    >
+                      {isRejected
+                        ? `Returned for edits: ${publishing.rejectionReason || "Please update and resubmit."}`
+                        : isFailed
+                          ? `Deployment failed: ${publishing.errorMessage || "Admin is notified and can retry."}`
+                          : publishing.description}
+                    </div>
+                  )}
+
                   {/* Actions Row */}
                   <div className="flex flex-wrap items-center gap-3">
                     <Link
@@ -510,7 +547,7 @@ function ClientDashboard() {
                       <Eye size={14} /> Preview
                     </a>
 
-                    {!isHosted && !isApproved && !isPending && (
+                    {publishing.canPublish && (
                       <button
                         onClick={() => handleRequestPublish(invitation)}
                         disabled={requestingPublishId === invitation.id}
@@ -529,19 +566,32 @@ function ClientDashboard() {
                       </button>
                     )}
 
-                    <button
-                      onClick={() => setShareModalInv(invitation)}
-                      className="inline-flex items-center gap-2 bg-[#DCA963]/15 hover:bg-[#DCA963] hover:text-[#141210] text-[#201814] border border-[#DCA963]/30 px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-all shadow-2xs"
-                    >
-                      <MessageCircle size={14} /> Share Announcement Text
-                    </button>
+                    {isHosted && publicUrl && (
+                      <>
+                        <a
+                          href={publicUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-all shadow-xs"
+                        >
+                          <ExternalLink size={14} /> Visit Invitation
+                        </a>
 
-                    <button
-                      onClick={() => copyToClipboard(publicUrl)}
-                      className="inline-flex items-center gap-2 bg-white border border-black/10 hover:border-black/20 text-[#201814] px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors shadow-2xs"
-                    >
-                      <Copy size={14} /> Copy Guest URL
-                    </button>
+                        <button
+                          onClick={() => setShareModalInv(invitation)}
+                          className="inline-flex items-center gap-2 bg-[#DCA963]/15 hover:bg-[#DCA963] hover:text-[#141210] text-[#201814] border border-[#DCA963]/30 px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-all shadow-2xs"
+                        >
+                          <MessageCircle size={14} /> Share Announcement Text
+                        </button>
+
+                        <button
+                          onClick={() => copyToClipboard(publicUrl)}
+                          className="inline-flex items-center gap-2 bg-white border border-black/10 hover:border-black/20 text-[#201814] px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors shadow-2xs"
+                        >
+                          <Copy size={14} /> Copy Link
+                        </button>
+                      </>
+                    )}
                   </div>
 
                   {/* Quick RSVPs counter */}

@@ -132,7 +132,7 @@ export const mockTemplates: Template[] = [
     tagline: "Architectural coastal destination wedding with terracotta tones, azure seas, and sunset romance.",
     style: "Classic",
     sections: ["hero", "couple", "story", "events", "venue", "gallery", "rsvp", "footer"],
-    previewImage: "https://images.unsplash.com/photo-1532442488836-8c2020e98585?auto=format&fit=crop&q=80&w=800",
+    previewImage: "https://images.unsplash.com/photo-1519741497674-611481863552?auto=format&fit=crop&q=80&w=800",
     popularity: 89,
     isPremium: true,
   },

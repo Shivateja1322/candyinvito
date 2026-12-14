@@ -18,22 +18,28 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { TemplateRenderer } from "../templates/TemplateRegistry";
+import { resolvePublishingStatus } from "../lib/publishing";
 
 const serverGetPublicInvitation = createServerFn({ method: "POST" })
   .validator((data: any) => data)
   .handler(async (ctx) => {
     const { slug, supabaseUrl, supabaseKey } = ctx.data || (ctx as any);
-    const url = process.env.VITE_SUPABASE_URL || supabaseUrl;
+    const url = process.env["VITE_SUPABASE_URL"] || supabaseUrl;
     const key =
-      process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      process.env.VITE_SUPABASE_ANON_KEY ||
+      process.env["SUPABASE_SERVICE_ROLE_KEY"] ||
+      process.env["VITE_SUPABASE_ANON_KEY"] ||
       supabaseKey;
 
     if (!url || !key) {
-      return { invitation: null, error: "Missing Supabase configuration" };
+      return {
+        invitation: null,
+        deployment: null,
+        hostedDeployment: null,
+        error: "Missing Supabase configuration",
+      };
     }
 
-    const client = createClient(url, key);
+    const client = createClient(url, key, { auth: { persistSession: false } });
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(slug);
 
     const { data: inv, error: invErr } = await (
@@ -43,21 +49,35 @@ const serverGetPublicInvitation = createServerFn({ method: "POST" })
     ).maybeSingle();
 
     if (!inv || invErr) {
-      return { invitation: null, error: invErr?.message || "Invitation not found" };
+      return {
+        invitation: null,
+        deployment: null,
+        hostedDeployment: null,
+        error: invErr?.message || "Invitation not found",
+      };
     }
 
-    // Check deployment status
-    const { data: dep } = await client
-      .from("deployment_requests")
-      .select("status, expires_at, hosted_at")
-      .eq("invitation_id", inv.id)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+    const [{ data: dep }, { data: hostedDep }] = await Promise.all([
+      client
+        .from("deployment_requests")
+        .select("*")
+        .eq("invitation_id", inv.id)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      client
+        .from("deployments")
+        .select("*")
+        .eq("invitation_id", inv.id)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    ]);
 
     return {
       invitation: inv,
       deployment: dep || null,
+      hostedDeployment: hostedDep || null,
     };
   });
 
@@ -93,7 +113,8 @@ function InvitationRenderer() {
   const [invitation, setInvitation] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
   const [isPublishing, setIsPublishing] = useState(false);
-  const [deploymentStatus, setDeploymentStatus] = useState<string | null>(null);
+  const [latestRequest, setLatestRequest] = useState<any>(null);
+  const [latestDeployment, setLatestDeployment] = useState<any>(null);
 
   const isPreviewMode =
     typeof window !== "undefined" &&
@@ -102,8 +123,8 @@ function InvitationRenderer() {
 
   const fetchInvitation = async () => {
     try {
-      const url = import.meta.env.VITE_SUPABASE_URL;
-      const key = import.meta.env.VITE_SUPABASE_ANON_KEY;
+      const url = import.meta.env["VITE_SUPABASE_URL"];
+      const key = import.meta.env["VITE_SUPABASE_ANON_KEY"];
 
       // 1. Try server function to fetch regardless of anonymous RLS policies
       try {
@@ -113,9 +134,8 @@ function InvitationRenderer() {
 
         if (res?.invitation) {
           setInvitation(res.invitation);
-          if (res.deployment?.status) {
-            setDeploymentStatus(res.deployment.status);
-          }
+          setLatestRequest(res.deployment || null);
+          setLatestDeployment(res.hostedDeployment || null);
           return;
         }
       } catch (srvErr) {
@@ -124,7 +144,7 @@ function InvitationRenderer() {
 
       // 2. Client fallback fetch
       const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(slug);
-      const { data: inv, error: fetchErr } = await (
+      const { data: inv } = await (
         isUuid
           ? supabase.from("invitations").select("*").or(`slug.eq.${slug},id.eq.${slug}`)
           : supabase.from("invitations").select("*").eq("slug", slug)
@@ -134,16 +154,24 @@ function InvitationRenderer() {
         setInvitation(inv);
 
         try {
-          const { data: dep } = await supabase
-            .from("deployment_requests")
-            .select("status")
-            .eq("invitation_id", inv.id)
-            .order("created_at", { ascending: false })
-            .limit(1)
-            .maybeSingle();
-          if (dep) {
-            setDeploymentStatus(dep.status);
-          }
+          const [{ data: dep }, { data: hostedDep }] = await Promise.all([
+            supabase
+              .from("deployment_requests")
+              .select("*")
+              .eq("invitation_id", inv.id)
+              .order("created_at", { ascending: false })
+              .limit(1)
+              .maybeSingle(),
+            supabase
+              .from("deployments")
+              .select("*")
+              .eq("invitation_id", inv.id)
+              .order("created_at", { ascending: false })
+              .limit(1)
+              .maybeSingle(),
+          ]);
+          if (dep) setLatestRequest(dep);
+          if (hostedDep) setLatestDeployment(hostedDep);
         } catch {}
 
         return;
@@ -179,7 +207,7 @@ function InvitationRenderer() {
   }, [slug]);
 
   const handlePublish = async () => {
-    if (!invitation) return;
+    if (!invitation || isPublishing) return;
     setIsPublishing(true);
     try {
       const userId = user?.id || invitation.client_id;
@@ -188,22 +216,24 @@ function InvitationRenderer() {
         return;
       }
 
-      // 1. Submit deployment request (auto-syncing invitation to DB if needed)
-      await deploymentRequestRepository.request(invitation.id, userId, invitation);
+      const res = await deploymentRequestRepository.submitPublishRequest(
+        invitation.id,
+        userId,
+        invitation,
+      );
 
-      // 2. Update invitation status to Published
-      await invitationRepository.update(invitation.id, { status: "Published" });
+      if (res.request) setLatestRequest(res.request);
+      if (res.invitation) setInvitation(res.invitation);
 
-      setDeploymentStatus("PENDING");
-      setInvitation((prev: any) => ({ ...prev, status: "Published" }));
-      toast.success("Deployment requested! Your invitation has been submitted for admin approval.");
-    } catch (err: any) {
-      if (err.message?.includes("already pending")) {
-        toast.info("A deployment request is already pending review with the admin.");
-        setDeploymentStatus("PENDING");
+      if (res.deduplicated) {
+        toast.info("A publish request is already awaiting admin review.");
       } else {
-        toast.error(err.message || "Failed to submit deployment request.");
+        toast.success(
+          "Publish request submitted for admin approval! Your guest link will be created once approved and deployed.",
+        );
       }
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to submit deployment request.");
     } finally {
       setIsPublishing(false);
     }
@@ -240,15 +270,15 @@ function InvitationRenderer() {
   const isOwnerOrAdmin =
     user?.role === "ADMIN" || (user && invitation && user.id === invitation.client_id);
 
-  const isPublished =
-    invitation.status === "Published" ||
-    invitation.status === "PUBLISHED" ||
-    deploymentStatus === "HOSTED" ||
-    deploymentStatus === "APPROVED" ||
-    isOwnerOrAdmin;
+  const publishingSummary = resolvePublishingStatus(
+    invitation,
+    latestRequest,
+    latestDeployment,
+  );
+  const isPublished = publishingSummary.isLive;
 
-  // If not published and NOT in preview mode and NOT owner/admin, show friendly unpublished status
-  if (!isPublished && !isPreviewMode) {
+  // Unauthenticated guests may ONLY view verified live/published invitations
+  if (!isPublished && !isOwnerOrAdmin) {
     return (
       <div className="min-h-screen bg-[#201814] text-[#FAF9F6] flex flex-col items-center justify-center font-sans p-6 text-center">
         <div className="max-w-md bg-white/5 border border-white/10 rounded-2xl p-8 backdrop-blur-md">
@@ -256,8 +286,17 @@ function InvitationRenderer() {
           <h1 className="text-3xl font-display font-medium text-amber-300 mb-2">
             {invitation.couple_names || "Wedding Invitation"}
           </h1>
+          <p className="text-xs uppercase tracking-widest text-amber-200/80 mb-3">
+            {publishingSummary.label}
+          </p>
           <p className="text-white/70 text-sm mb-6">
-            This invitation is currently in preparation and has not yet been published for guests.
+            {publishingSummary.isExpired
+              ? "The hosting time duration for this invitation has expired."
+              : publishingSummary.state === "PENDING_APPROVAL" ||
+                  publishingSummary.state === "APPROVED" ||
+                  publishingSummary.state === "DEPLOYING"
+                ? "This invitation has been submitted and is currently awaiting admin approval and deployment."
+                : "This invitation is currently in preparation and is not yet live for public guests."}
           </p>
           {user && (
             <Link
@@ -303,28 +342,34 @@ function InvitationRenderer() {
           </div>
 
           <div className="flex items-center gap-3">
-            {deploymentStatus === "HOSTED" ? (
+            {publishingSummary.state === "PUBLISHED" ? (
               <span className="flex items-center gap-1.5 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-widest">
-                <CheckCircle2 size={12} /> Hosted & Live
+                <CheckCircle2 size={12} /> Published & Live
               </span>
-            ) : deploymentStatus === "PENDING" ? (
+            ) : publishingSummary.state === "PENDING_APPROVAL" ? (
               <span className="flex items-center gap-1.5 bg-blue-500/20 text-blue-300 border border-blue-500/30 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-widest">
-                <Clock size={12} /> Approval Pending
+                <Clock size={12} /> Awaiting Admin Approval
               </span>
-            ) : deploymentStatus === "APPROVED" ? (
+            ) : publishingSummary.state === "DEPLOYING" ? (
+              <span className="flex items-center gap-1.5 bg-amber-500/20 text-amber-300 border border-amber-500/30 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-widest">
+                <Loader2 size={12} className="animate-spin" /> Deployment in Progress
+              </span>
+            ) : publishingSummary.state === "APPROVED" ? (
               <span className="flex items-center gap-1.5 bg-amber-500/20 text-amber-300 border border-amber-500/30 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-widest">
                 <CheckCircle2 size={12} /> Approved
               </span>
+            ) : publishingSummary.state === "DEPLOYMENT_FAILED" ? (
+              <span className="flex items-center gap-1.5 bg-rose-500/20 text-rose-300 border border-rose-500/30 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-widest">
+                Deployment Failed
+              </span>
             ) : user?.role === "ADMIN" ? (
-              /* When Admin is viewing, show Admin Console link rather than client publish button */
               <Link
                 to="/admin/deployments"
                 className="flex items-center gap-1.5 bg-[#DCA963] hover:bg-[#C99750] text-[#201814] font-bold px-4 py-1.5 rounded-full text-xs uppercase tracking-widest transition-colors shadow-sm"
               >
-                <Settings size={13} /> Admin Console
+                <Settings size={13} /> Admin Deployments
               </Link>
-            ) : (
-              /* For client owner: Publish / Request Hosting */
+            ) : publishingSummary.canPublish ? (
               <button
                 onClick={handlePublish}
                 disabled={isPublishing}
@@ -335,9 +380,9 @@ function InvitationRenderer() {
                 ) : (
                   <UploadCloud size={14} />
                 )}
-                {isPublishing ? "Requesting..." : "Publish / Request Hosting"}
+                {isPublishing ? "Submitting..." : "Publish / Request Hosting"}
               </button>
-            )}
+            ) : null}
           </div>
         </header>
       )}

@@ -1,3 +1,5 @@
+import { resolvePublicSiteOrigin } from "./publishing";
+
 /**
  * CandyInvito Wedding Invitation Formatted Share Message Generator
  * Creates beautifully formatted WhatsApp / SMS / Email invitation announcements
@@ -39,11 +41,7 @@ export function extractWeddingShareDetails(
   originUrl?: string,
 ): WeddingShareDetails {
   const content = invitation?.content || {};
-  const origin =
-    originUrl ||
-    (typeof window !== "undefined"
-      ? window.location.origin
-      : "https://candyinvito.vercel.app");
+  const origin = resolvePublicSiteOrigin(originUrl);
 
   // Extract couple names
   let coupleNames =

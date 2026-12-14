@@ -1,4 +1,12 @@
 import { supabase } from "../supabase";
+import { resolvePublicSiteOrigin } from "../publishing";
+import {
+  serverApproveAndDeploy,
+  serverDeleteDeployment,
+  serverRejectDeploymentRequest,
+  serverSubmitPublishRequest,
+  serverSubmitRsvp,
+} from "../publishing-server";
 import {
   mockAnalytics,
   mockClients,
@@ -15,14 +23,25 @@ import type {
   AnalyticsSummary,
   Client,
   Deployment,
+  HostedDeployment,
   Invitation,
   InvitationSection,
   Rsvp,
   Template,
   Theme,
   User,
-  DeploymentRequest
+  DeploymentRequest,
 } from "@/lib/types";
+
+async function getClientServerArgs() {
+  const { data } = await supabase.auth.getSession();
+  return {
+    accessToken: data?.session?.access_token || "",
+    origin: resolvePublicSiteOrigin(),
+    supabaseUrl: import.meta.env["VITE_SUPABASE_URL"] || "",
+    supabaseKey: import.meta.env["VITE_SUPABASE_ANON_KEY"] || "",
+  };
+}
 
 const LATENCY = 220;
 
@@ -442,29 +461,36 @@ export const invitationRepository = {
   },
 };
 
-import { themeCapabilities } from "../../templates/TemplateRegistry";
-
-// Convert canonical themeCapabilities into Template objects
-const canonicalTemplates: Template[] = Object.values(themeCapabilities).map(theme => ({
-  id: theme.id,
-  slug: theme.id,
-  name: theme.name,
-  tagline: theme.description,
-  style: theme.styleCategory,
-  sections: theme.sections.map(s => s.id),
-  previewImage: theme.thumbnail,
-  popularity: 100,
-  isPremium: false
-}));
+async function getCanonicalTemplates(): Promise<Template[]> {
+  // Dynamic import avoids circular static evaluation between TemplateRegistry -> RsvpModal -> repositories -> TemplateRegistry
+  const { themeCapabilities } = await import("../../templates/TemplateRegistry");
+  return Object.values(themeCapabilities).map((theme) => ({
+    id: theme.id,
+    slug: theme.id,
+    name: theme.name,
+    tagline: theme.description,
+    style: theme.styleCategory,
+    sections: theme.sections.map((s) => s.id),
+    previewImage: theme.thumbnail,
+    popularity: 100,
+    isPremium: false,
+  }));
+}
 
 export const templateRepository = {
-  list: async () => canonicalTemplates,
-  get: async (templateId: string) => canonicalTemplates.find((t) => t.id === templateId) ?? null,
-  getBySlug: async (slug: string) => canonicalTemplates.find((t) => t.slug === slug) ?? null,
-  create: async (input: Omit<Template, "id">) => {
+  list: async () => getCanonicalTemplates(),
+  get: async (templateId: string) => {
+    const list = await getCanonicalTemplates();
+    return list.find((t) => t.id === templateId) ?? null;
+  },
+  getBySlug: async (slug: string) => {
+    const list = await getCanonicalTemplates();
+    return list.find((t) => t.slug === slug) ?? null;
+  },
+  create: async (_input: Omit<Template, "id">) => {
     throw new Error("Cannot create templates at runtime");
   },
-  update: async (templateId: string, patch: Partial<Template>) => {
+  update: async (_templateId: string, _patch: Partial<Template>) => {
     throw new Error("Cannot update templates at runtime");
   },
 };
@@ -545,7 +571,7 @@ export const rsvpRepository = {
       input.attending === true ||
       input.status === "ATTENDING" ||
       input.status === "YES";
-    const status = isAttending ? "ATTENDING" : "NOT_ATTENDING";
+    const status: "ATTENDING" | "DECLINED" = isAttending ? "ATTENDING" : "DECLINED";
     const guestsCount =
       input.guests_count !== undefined
         ? Number(input.guests_count)
@@ -553,7 +579,7 @@ export const rsvpRepository = {
           ? Number(input.guestCount)
           : input.guests !== undefined
             ? Number(input.guests)
-            : isAttending ? 1 : 0;
+            : isAttending ? 1 : 1;
     const message = input.message || input.dietaryRestrictions || "";
 
     const fullRow: Record<string, any> = {
@@ -567,21 +593,47 @@ export const rsvpRepository = {
 
     let insertedData: any = null;
 
+    // 1. Prefer server-backed RSVP submission (avoids anon SELECT policy failures)
     try {
-      let attemptRow: Record<string, any> = { ...fullRow };
-      for (let attempt = 0; attempt < 4; attempt++) {
-        const { data, error } = await supabase.from("rsvps").insert(attemptRow).select().single();
-        if (!error && data) {
-          insertedData = data;
-          break;
-        }
-        if (error) {
+      const serverArgs = await getClientServerArgs();
+      const serverRes = await serverSubmitRsvp({
+        data: {
+          invitationId,
+          guestName,
+          status,
+          email: email || undefined,
+          guestsCount,
+          message: message || undefined,
+          supabaseUrl: serverArgs.supabaseUrl,
+          supabaseKey: serverArgs.supabaseKey,
+        },
+      });
+      if (serverRes?.ok && serverRes?.rsvp) {
+        insertedData = serverRes.rsvp;
+      }
+    } catch (serverErr) {
+      console.warn("Server RSVP submit fallback to client insert:", serverErr);
+    }
+
+    // 2. Direct Supabase fallback WITHOUT .select() so anon callers don't hit 401 on rsvps SELECT
+    if (!insertedData) {
+      try {
+        let attemptRow: Record<string, any> = { ...fullRow };
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const { error } = await supabase.from("rsvps").insert(attemptRow);
+          if (!error) {
+            insertedData = {
+              id: `rsvp_${Date.now()}`,
+              created_at: new Date().toISOString(),
+              ...attemptRow,
+            };
+            break;
+          }
           console.warn("Supabase RSVP insert warning:", error);
           const msg = error.message || "";
-          // Retry without missing schema columns (e.g. legacy rsvps table)
           if (error.code === "42703" || error.code === "PGRST204" || msg.includes("does not exist")) {
             let stripped = false;
-            for (const optionalKey of ["email", "guests_count", "message"]) {
+            for (const optionalKey of ["email", "guests_count", "message", "attending"]) {
               if (msg.includes(optionalKey) && optionalKey in attemptRow) {
                 delete attemptRow[optionalKey];
                 stripped = true;
@@ -598,16 +650,17 @@ export const rsvpRepository = {
           }
           break;
         }
+      } catch (e) {
+        console.warn("Supabase RSVP insert exception:", e);
       }
-    } catch (e) {
-      console.warn("Supabase RSVP insert exception:", e);
     }
 
-    // Always store a backup copy in local storage cache
-    const finalRecord = insertedData || {
-      id: crypto.randomUUID(),
-      created_at: new Date().toISOString(),
-      ...fullRow,
+    if (!insertedData) {
+      throw new Error("Could not submit your RSVP to the server. Please verify the invitation is published and try again.");
+    }
+
+    const finalRecord = {
+      ...insertedData,
       attending: isAttending ? "YES" : "NO",
     };
 
@@ -659,9 +712,46 @@ export const deploymentRepository = {
   },
 };
 
+export const hostedDeploymentRepository = {
+  list: async (invitationId?: string): Promise<HostedDeployment[]> => {
+    let query = supabase
+      .from("deployments")
+      .select("*")
+      .order("created_at", { ascending: false });
+    if (invitationId) {
+      query = query.eq("invitation_id", invitationId);
+    }
+    const { data, error } = await query;
+    if (error) {
+      console.warn("hostedDeploymentRepository.list warning:", error);
+      return [];
+    }
+    return (data || []) as HostedDeployment[];
+  },
+  getLatestByInvitation: async (
+    invitationId: string,
+  ): Promise<HostedDeployment | null> => {
+    const { data, error } = await supabase
+      .from("deployments")
+      .select("*")
+      .eq("invitation_id", invitationId)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) {
+      console.warn("hostedDeploymentRepository.getLatestByInvitation warning:", error);
+      return null;
+    }
+    return (data as HostedDeployment) || null;
+  },
+};
+
 export const deploymentRequestRepository = {
   list: async (userId?: string) => {
-    let query = supabase.from("deployment_requests").select("*").order("created_at", { ascending: false });
+    let query = supabase
+      .from("deployment_requests")
+      .select("*")
+      .order("created_at", { ascending: false });
     if (userId) {
       query = query.eq("requested_by", userId);
     }
@@ -670,7 +760,7 @@ export const deploymentRequestRepository = {
       console.error("deployment_requests error", error);
       throw formatSupabaseError(error, "Failed to load deployment requests.");
     }
-    return data as DeploymentRequest[];
+    return (data || []) as DeploymentRequest[];
   },
   create: async (data: Partial<DeploymentRequest>) => {
     const { data: created, error } = await supabase
@@ -681,54 +771,93 @@ export const deploymentRequestRepository = {
     if (error) throw formatSupabaseError(error, "Failed to create deployment request.");
     return created as DeploymentRequest;
   },
+  submitPublishRequest: async (
+    invitationId: string,
+    userId: string,
+    invitationRecord?: Partial<Invitation>,
+  ) => {
+    const savedInv = await invitationRepository.ensureInDatabase(
+      invitationRecord || invitationId,
+      userId,
+    );
+    const serverArgs = await getClientServerArgs();
+    const res = await serverSubmitPublishRequest({
+      data: {
+        invitationId: savedInv?.id || invitationId,
+        invitationSnapshot: savedInv
+          ? {
+              id: savedInv.id,
+              client_id: savedInv.client_id,
+              slug: savedInv.slug,
+              couple_names: savedInv.couple_names,
+              template_id: savedInv.template_id,
+              content: savedInv.content,
+            }
+          : invitationRecord,
+        accessToken: serverArgs.accessToken,
+        supabaseUrl: serverArgs.supabaseUrl,
+        supabaseKey: serverArgs.supabaseKey,
+      },
+    });
+    return res;
+  },
   request: async (
     invitationId: string,
     userId: string,
     invitationRecord?: Partial<Invitation>,
   ) => {
-    // 1. Ensure the invitation is saved/synced in Supabase before creating a deployment request
-    await invitationRepository.ensureInDatabase(invitationRecord || invitationId, userId);
-
-    // 2. Check existing requests for this invitation
-    const { data: existingList, error: existingErr } = await supabase
-      .from("deployment_requests")
-      .select("*")
-      .eq("invitation_id", invitationId)
-      .order("created_at", { ascending: false });
-
-    if (existingErr) {
-      throw formatSupabaseError(existingErr, "Failed to check existing deployment requests.");
+    const res = await deploymentRequestRepository.submitPublishRequest(
+      invitationId,
+      userId,
+      invitationRecord,
+    );
+    const reqObj = res.request as DeploymentRequest & {
+      __deduplicated?: boolean;
+      __summary?: any;
+    };
+    if (reqObj) {
+      reqObj.__deduplicated = Boolean(res.deduplicated);
+      reqObj.__summary = res.summary;
     }
-
-    const activePending = (existingList || []).find((r: any) => r.status === "PENDING");
-    if (activePending) {
-      throw new Error("A deployment request is already pending for this invitation.");
-    }
-
-    const activeHosted = (existingList || []).find((r: any) => r.status === "HOSTED");
-    if (activeHosted) {
-      throw new Error("This invitation is already hosted and live.");
-    }
-
-    const activeApproved = (existingList || []).find((r: any) => r.status === "APPROVED");
-    if (activeApproved) {
-      throw new Error("This deployment request is already approved and awaiting admin hosting.");
-    }
-
-    // 3. Create the PENDING deployment request for admin review
-    const { data, error } = await supabase
-      .from("deployment_requests")
-      .insert({
-        invitation_id: invitationId,
-        requested_by: userId,
-        status: "PENDING",
-      })
-      .select()
-      .single();
-    if (error) {
-      throw formatSupabaseError(error, "Failed to submit deployment request.");
-    }
-    return data as DeploymentRequest;
+    return reqObj;
+  },
+  approveAndDeploy: async (params: {
+    invitationId: string;
+    requestId?: string;
+    durationDays?: number;
+    origin?: string;
+  }) => {
+    const serverArgs = await getClientServerArgs();
+    const res = await serverApproveAndDeploy({
+      data: {
+        invitationId: params.invitationId,
+        requestId: params.requestId,
+        durationDays: params.durationDays || 90,
+        origin: params.origin || serverArgs.origin,
+        accessToken: serverArgs.accessToken,
+        supabaseUrl: serverArgs.supabaseUrl,
+        supabaseKey: serverArgs.supabaseKey,
+      },
+    });
+    return res;
+  },
+  reject: async (
+    requestId: string,
+    invitationId: string,
+    rejectionReason: string,
+  ) => {
+    const serverArgs = await getClientServerArgs();
+    const res = await serverRejectDeploymentRequest({
+      data: {
+        requestId,
+        invitationId,
+        rejectionReason,
+        accessToken: serverArgs.accessToken,
+        supabaseUrl: serverArgs.supabaseUrl,
+        supabaseKey: serverArgs.supabaseKey,
+      },
+    });
+    return res;
   },
   updateStatus: async (
     requestId: string,
@@ -737,6 +866,33 @@ export const deploymentRequestRepository = {
     rejectionReason?: string,
     additionalData?: any,
   ) => {
+    const { data: reqRow } = await supabase
+      .from("deployment_requests")
+      .select("invitation_id")
+      .eq("id", requestId)
+      .maybeSingle();
+
+    if (status === "REJECTED" && reqRow?.invitation_id) {
+      const rejected = await deploymentRequestRepository.reject(
+        requestId,
+        reqRow.invitation_id,
+        rejectionReason || "Changes requested by admin.",
+      );
+      return rejected.request as DeploymentRequest;
+    }
+
+    if ((status === "HOSTED" || status === "APPROVED") && reqRow?.invitation_id) {
+      const deployed = await deploymentRequestRepository.approveAndDeploy({
+        requestId,
+        invitationId: reqRow.invitation_id,
+        durationDays: 90,
+      });
+      if (!deployed.ok) {
+        throw new Error(deployed.error || "Deployment failed.");
+      }
+      return deployed.request as DeploymentRequest;
+    }
+
     const patch: any = {
       status,
       reviewed_by: reviewedBy || null,
@@ -750,97 +906,54 @@ export const deploymentRequestRepository = {
       .eq("id", requestId)
       .select()
       .single();
-    if (error) throw formatSupabaseError(error, `Failed to update deployment status to ${status}.`);
+    if (error) {
+      throw formatSupabaseError(
+        error,
+        `Failed to update deployment status to ${status}.`,
+      );
+    }
     return data as DeploymentRequest;
   },
   hostInvitationDirect: async (
     invitation: Invitation,
-    adminUserId: string,
-    durationDays: number = 30,
+    _adminUserId: string,
+    durationDays: number = 90,
   ) => {
-    const hostedAt = new Date();
-    const expiresAt = new Date(hostedAt.getTime() + durationDays * 24 * 60 * 60 * 1000);
-
-    // Check if any deployment request exists for this invitation
-    const { data: existingList, error: fetchErr } = await supabase
-      .from("deployment_requests")
-      .select("*")
-      .eq("invitation_id", invitation.id)
-      .order("created_at", { ascending: false });
-
-    if (fetchErr) {
-      throw formatSupabaseError(fetchErr, "Failed to inspect deployment requests.");
-    }
-
-    let resultReq: DeploymentRequest;
-    const targetReq =
-      (existingList || []).find((r: any) => r.status === "HOSTED") ||
-      (existingList || []).find((r: any) => r.status === "APPROVED") ||
-      (existingList || []).find((r: any) => r.status === "PENDING") ||
-      (existingList || [])[0];
-
-    if (targetReq) {
-      resultReq = await deploymentRequestRepository.updateStatus(
-        targetReq.id,
-        "HOSTED",
-        adminUserId,
-        undefined,
-        {
-          hosted_at: hostedAt.toISOString(),
-          expires_at: expiresAt.toISOString(),
-        },
+    const res = await deploymentRequestRepository.approveAndDeploy({
+      invitationId: invitation.id,
+      durationDays,
+    });
+    if (!res.ok) {
+      throw new Error(
+        res.error || "Deployment failed during verification. Check Retry options.",
       );
-    } else {
-      const { data: created, error: createErr } = await supabase
-        .from("deployment_requests")
-        .insert({
-          invitation_id: invitation.id,
-          requested_by: invitation.client_id || adminUserId,
-          status: "HOSTED",
-          reviewed_by: adminUserId || null,
-          reviewed_at: hostedAt.toISOString(),
-          hosted_at: hostedAt.toISOString(),
-          expires_at: expiresAt.toISOString(),
-        })
-        .select()
-        .single();
-      if (createErr) {
-        throw formatSupabaseError(createErr, "Failed to create hosted deployment.");
-      }
-      resultReq = created as DeploymentRequest;
     }
-
-    // Ensure invitation itself is marked Published
-    await invitationRepository.update(invitation.id, { status: "Published" });
-    return resultReq;
+    return res.request as DeploymentRequest;
   },
-  remove: async (requestId: string): Promise<boolean> => {
-    try {
+  remove: async (requestId: string, invitationId?: string): Promise<boolean> => {
+    let targetInvitationId = invitationId || "";
+    if (!targetInvitationId) {
       const { data: req } = await supabase
         .from("deployment_requests")
         .select("invitation_id")
         .eq("id", requestId)
         .maybeSingle();
-
-      const { error } = await supabase
-        .from("deployment_requests")
-        .delete()
-        .eq("id", requestId);
-      if (error) {
-        throw formatSupabaseError(error, "Error deleting deployment request.");
-      }
-
-      if (req?.invitation_id) {
-        await supabase
-          .from("invitations")
-          .update({ status: "Draft" })
-          .eq("id", req.invitation_id);
-      }
-      return true;
-    } catch (err) {
-      console.error("Failed to remove deployment request:", err);
-      throw err;
+      targetInvitationId = req?.invitation_id || "";
     }
+    if (!targetInvitationId) {
+      throw new Error("Could not find associated invitation for this deployment.");
+    }
+    const serverArgs = await getClientServerArgs();
+    await serverDeleteDeployment({
+      data: {
+        requestId,
+        invitationId: targetInvitationId,
+        accessToken: serverArgs.accessToken,
+        supabaseUrl: serverArgs.supabaseUrl,
+        supabaseKey: serverArgs.supabaseKey,
+      },
+    });
+    return true;
   },
 };
 

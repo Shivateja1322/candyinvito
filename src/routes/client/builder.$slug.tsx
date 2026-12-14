@@ -39,11 +39,13 @@ import { BuilderProvider, EventIcon, AVAILABLE_EVENT_ICONS } from "../../compone
 import {
   invitationRepository,
   deploymentRequestRepository,
+  hostedDeploymentRepository,
   generateSlugFromNames,
 } from "../../lib/repositories";
 import { getByPath, setByPath } from "../../lib/fieldPath";
-import { Invitation } from "../../lib/types";
+import { DeploymentRequest, HostedDeployment, Invitation } from "../../lib/types";
 import { normalizeInvitationContent } from "../../lib/migration";
+import { resolvePublishingStatus } from "../../lib/publishing";
 import { canonicalSections } from "../../templates/CanonicalSections";
 import { WeddingShareModal } from "../../components/premium/WeddingShareModal";
 
@@ -98,7 +100,11 @@ function ClientBuilder() {
   const navigate = useNavigate();
 
   const [invitationRecord, setInvitationRecord] = useState<Invitation | null>(null);
+  const [latestRequest, setLatestRequest] = useState<DeploymentRequest | null>(null);
+  const [latestDeployment, setLatestDeployment] = useState<HostedDeployment | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [isPublishing, setIsPublishing] = useState(false);
+  const [publishFeedback, setPublishFeedback] = useState<{ type: "success" | "error" | "info"; text: string } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   
   // UI State
@@ -121,7 +127,7 @@ function ClientBuilder() {
       try {
         const data = await invitationRepository.getBySlug(slug);
         if (!data) throw new Error("Not found in database");
-        if (data.client_id !== user.id) {
+        if (data.client_id !== user.id && user.role !== "ADMIN") {
           throw new Error("Unauthorized");
         }
         
@@ -147,6 +153,37 @@ function ClientBuilder() {
         setInvitationRecord(data);
         setEditedTitle(data.couple_names || data.title || "Wedding Invitation");
         hasHydrated.current = true;
+
+        // Fetch current publishing request and hosted deployment status
+        try {
+          const [reqs, latestDep] = await Promise.all([
+            deploymentRequestRepository.list(data.client_id),
+            hostedDeploymentRepository.getLatestByInvitation(data.id),
+          ]);
+          const matchedReq = reqs.find((r) => r.invitation_id === data.id) || null;
+          setLatestRequest(matchedReq);
+          setLatestDeployment(latestDep);
+
+          const initialSummary = resolvePublishingStatus(data, matchedReq, latestDep);
+          if (initialSummary.state === "REJECTED" && initialSummary.rejectionReason) {
+            setPublishFeedback({
+              type: "error",
+              text: `Admin requested updates before publishing: ${initialSummary.rejectionReason}`,
+            });
+          } else if (initialSummary.state === "DEPLOYMENT_FAILED") {
+            setPublishFeedback({
+              type: "error",
+              text: `Deployment failed: ${initialSummary.errorMessage || "Admin can retry from Deployments."}`,
+            });
+          } else if (initialSummary.state === "PENDING_APPROVAL") {
+            setPublishFeedback({
+              type: "info",
+              text: "Your publish request is awaiting admin approval. Your guest link will activate once approved and deployed.",
+            });
+          }
+        } catch (statusErr) {
+          console.warn("Status lookup warning:", statusErr);
+        }
       } catch (err) {
         console.error("Error loading invitation:", err);
       } finally {
@@ -178,7 +215,7 @@ function ClientBuilder() {
     }
   }, [invitationRecord, saveStatus, slug]);
 
-  const saveToDb = useCallback(async (recordToSave: Invitation, options?: { throwOnError?: boolean }): Promise<Invitation | null> => {
+  const saveToDb = useCallback(async (recordToSave: Invitation, options?: { throwOnError?: boolean; skipNavigate?: boolean }): Promise<Invitation | null> => {
     if (!recordToSave) return null;
     const currentRevision = ++saveRevision.current;
     
@@ -224,7 +261,9 @@ function ClientBuilder() {
         localStorage.removeItem(`candyinvito:draft:${slug}`);
         if (updated.slug && updated.slug !== slug) {
           localStorage.removeItem(`candyinvito:draft:${updated.slug}`);
-          navigate({ to: `/client/builder/${updated.slug}` as any, replace: true });
+          if (!options?.skipNavigate) {
+            navigate({ to: `/client/builder/${updated.slug}` as any, replace: true });
+          }
         }
       }
       return updated;
@@ -361,45 +400,76 @@ function ClientBuilder() {
 
   const currentThemeId = invitationRecord.template_id || "default";
   const themeSchema = themeCapabilities[currentThemeId] || Object.values(themeCapabilities)[0];
+  const publishingSummary = resolvePublishingStatus(
+    invitationRecord,
+    latestRequest,
+    latestDeployment,
+  );
 
   const handlePublish = async () => {
-    if (!invitationRecord || !user) return;
+    if (!invitationRecord || !user || isPublishing) return;
+    if (!publishingSummary.canPublish) {
+      toast.info(publishingSummary.description);
+      return;
+    }
+    setIsPublishing(true);
+    setPublishFeedback(null);
     try {
       setSaveStatus("saving");
       const savedInv = await saveToDb(
         {
           ...invitationRecord,
-          status: "Published",
+          // Preserve current status until backend submitPublishRequest atomically transitions to Ready
+          status: invitationRecord.status || "Draft",
         } as any,
-        { throwOnError: true },
+        { throwOnError: true, skipNavigate: true },
       );
 
       const targetInv = savedInv || invitationRecord;
-      await deploymentRequestRepository.request(targetInv.id, user.id, targetInv);
-      await invitationRepository.update(targetInv.id, { status: "Published" });
-      setSaveStatus("saved");
-      toast.success("Publish request sent to Admin!", {
-        description: "Your invitation is published and queued in Admin Deployments for hosting.",
-        duration: 5000,
-      });
-    } catch (err: any) {
-      const msg = err?.message || "Failed to submit deployment request.";
-      if (msg.includes("already pending")) {
-        toast.info("A deployment request is already pending review with the admin.");
-        setSaveStatus("saved");
-      } else if (msg.includes("already hosted")) {
-        toast.success("Changes saved! Your invitation is already hosted and live.");
-        setSaveStatus("saved");
-      } else if (msg.includes("already approved")) {
-        toast.info("Your deployment request is already approved and awaiting admin hosting.");
-        setSaveStatus("saved");
-      } else if (msg.includes("row-level security") || msg.includes("RLS")) {
-        toast.error(msg);
-        setSaveStatus("unsaved");
-      } else {
-        toast.error(msg);
-        setSaveStatus("unsaved");
+      const requesterId = targetInv.client_id || user.id;
+      const res = await deploymentRequestRepository.submitPublishRequest(
+        targetInv.id,
+        requesterId,
+        targetInv,
+      );
+
+      if (res.invitation) {
+        setInvitationRecord(res.invitation);
       }
+      if (res.request) {
+        setLatestRequest(res.request);
+      }
+      setSaveStatus("saved");
+      if (targetInv.slug && targetInv.slug !== slug) {
+        navigate({ to: `/client/builder/${targetInv.slug}` as any, replace: true });
+      }
+
+      if (res.deduplicated) {
+        setPublishFeedback({
+          type: "info",
+          text: "A publish request is already awaiting admin approval. Track review status in Deployments.",
+        });
+        toast.info("A publish request is already pending admin review.");
+      } else {
+        setPublishFeedback({
+          type: "success",
+          text: "Publish request sent for admin approval! Your live guest link will appear once approved and deployed.",
+        });
+        toast.success("Submitted for admin approval!", {
+          description: "Track approval and live link status in Deployments.",
+          duration: 5000,
+        });
+      }
+    } catch (err: any) {
+      const msg = err?.message || "Failed to submit publishing request.";
+      setPublishFeedback({
+        type: "error",
+        text: msg,
+      });
+      toast.error(msg);
+      setSaveStatus("unsaved");
+    } finally {
+      setIsPublishing(false);
     }
   };
 
@@ -469,8 +539,13 @@ function ClientBuilder() {
           <button onClick={() => setIsPreviewMode(false)} className="text-white hover:text-[#DCA963] flex items-center gap-2 text-sm font-semibold transition-colors">
             <ArrowLeft size={16} /> Exit Preview
           </button>
-          <button onClick={handlePublish} className="bg-[#DCA963] hover:bg-[#C59652] text-white px-6 py-2 rounded-lg text-xs font-bold uppercase tracking-widest transition-colors">
-            Publish
+          <button
+            onClick={handlePublish}
+            disabled={isPublishing}
+            className="bg-[#DCA963] hover:bg-[#C59652] text-white px-6 py-2 rounded-lg text-xs font-bold uppercase tracking-widest transition-colors disabled:opacity-60 flex items-center gap-1.5"
+          >
+            {isPublishing ? <Loader2 size={13} className="animate-spin" /> : <UploadCloud size={13} />}
+            {isPublishing ? "Publishing..." : "Publish"}
           </button>
         </div>
         <div className="flex-1 overflow-y-auto">
@@ -485,7 +560,7 @@ function ClientBuilder() {
   return (
     <div className="h-screen w-full bg-[#F3F4F6] flex flex-col overflow-hidden font-sans">
       {/* HEADER */}
-      <div className="h-16 bg-white border-b border-black/10 flex items-center justify-between px-3 sm:px-6 shrink-0 z-20 shadow-xs">
+      <div className="h-16 bg-white border-b border-black/10 flex items-center justify-between px-3 sm:px-6 shrink-0 relative z-[60] shadow-xs">
         <div className="flex items-center gap-2 sm:gap-4">
           <button
             onClick={() => setIsMobileSidebarOpen(!isMobileSidebarOpen)}
@@ -521,6 +596,30 @@ function ClientBuilder() {
                   type="text"
                   value={editedTitle}
                   onChange={(e) => setEditedTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setEditedTitle(invitationRecord?.couple_names || invitationRecord?.title || "Wedding Invitation");
+                      setIsEditingTitle(false);
+                    } else if (e.key === "Enter") {
+                      e.preventDefault();
+                      setIsEditingTitle(false);
+                      if (editedTitle.trim()) {
+                        manualTitleOverride.current = true;
+                        const trimmed = editedTitle.trim();
+                        setInvitationRecord((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                couple_names: trimmed,
+                                title: trimmed,
+                              }
+                            : prev,
+                        );
+                        setSaveStatus("unsaved");
+                      }
+                    }
+                  }}
                   className="text-xs font-serif font-bold text-[#201814] bg-white border border-[#DCA963] rounded-lg px-2 py-0.5 outline-none max-w-[180px]"
                   autoFocus
                 />
@@ -622,13 +721,30 @@ function ClientBuilder() {
             )}
           </div>
 
-          <button
-            onClick={() => setShowShareModal(true)}
-            className="hidden sm:flex items-center gap-1.5 bg-[#DCA963]/15 hover:bg-[#DCA963] hover:text-[#141210] text-[#201814] border border-[#DCA963]/30 px-3 sm:px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors shadow-2xs"
-            title="Preview and share WhatsApp invitation announcement"
+          <span
+            className={`hidden xl:inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
+              publishingSummary.state === "PUBLISHED"
+                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                : publishingSummary.state === "PENDING_APPROVAL"
+                  ? "bg-amber-50 text-amber-800 border-amber-200"
+                  : publishingSummary.state === "REJECTED" ||
+                      publishingSummary.state === "DEPLOYMENT_FAILED"
+                    ? "bg-rose-50 text-rose-700 border-rose-200"
+                    : "bg-black/5 text-black/60 border-black/10"
+            }`}
           >
-            <MessageCircle size={13} /> <span className="hidden lg:inline">Share Text</span>
-          </button>
+            {publishingSummary.label}
+          </span>
+
+          {publishingSummary.isLive && (
+            <button
+              onClick={() => setShowShareModal(true)}
+              className="hidden sm:flex items-center gap-1.5 bg-[#DCA963]/15 hover:bg-[#DCA963] hover:text-[#141210] text-[#201814] border border-[#DCA963]/30 px-3 sm:px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors shadow-2xs"
+              title="Preview and share WhatsApp invitation announcement"
+            >
+              <MessageCircle size={13} /> <span className="hidden lg:inline">Share Text</span>
+            </button>
+          )}
 
           <button
             onClick={() => setIsPreviewMode(true)}
@@ -639,12 +755,56 @@ function ClientBuilder() {
 
           <button
             onClick={handlePublish}
-            className="bg-[#DCA963] hover:bg-[#C99750] text-[#141210] font-bold px-4 sm:px-5 py-2 rounded-xl text-xs uppercase tracking-wider transition-all shadow-xs"
+            disabled={isPublishing || !publishingSummary.canPublish}
+            title={publishingSummary.description}
+            className="bg-[#DCA963] hover:bg-[#C99750] text-[#141210] font-bold px-4 sm:px-5 py-2 rounded-xl text-xs uppercase tracking-wider transition-all shadow-xs disabled:opacity-60 flex items-center gap-1.5"
           >
-            Publish
+            {isPublishing ? <Loader2 size={13} className="animate-spin" /> : <UploadCloud size={13} />}
+            {isPublishing
+              ? "Submitting..."
+              : publishingSummary.state === "PENDING_APPROVAL"
+                ? "Awaiting Approval"
+                : publishingSummary.state === "DEPLOYING"
+                  ? "Deploying..."
+                  : publishingSummary.state === "PUBLISHED"
+                    ? "Live"
+                    : publishingSummary.state === "REJECTED"
+                      ? "Resubmit"
+                      : "Publish"}
           </button>
         </div>
       </div>
+
+      {publishFeedback && (
+        <div
+          className={`px-4 sm:px-6 py-2.5 text-xs font-medium flex items-center justify-between gap-3 border-b ${
+            publishFeedback.type === "error"
+              ? "bg-rose-50 text-rose-900 border-rose-200"
+              : publishFeedback.type === "info"
+                ? "bg-amber-50 text-amber-900 border-amber-200"
+                : "bg-emerald-50 text-emerald-900 border-emerald-200"
+          }`}
+        >
+          <span>{publishFeedback.text}</span>
+          <div className="flex items-center gap-3 shrink-0">
+            {publishFeedback.type !== "error" && (
+              <Link
+                to="/client/deployments"
+                className="font-bold uppercase tracking-wider underline hover:opacity-80"
+              >
+                View Deployments
+              </Link>
+            )}
+            <button
+              onClick={() => setPublishFeedback(null)}
+              className="font-bold opacity-60 hover:opacity-100"
+              aria-label="Dismiss message"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="flex-1 flex overflow-hidden relative">
         {/* MOBILE BACKDROP FOR DRAWER */}
@@ -782,7 +942,7 @@ function ClientBuilder() {
         {/* VISUAL CANVAS PREVIEW */}
         <div className="flex-1 flex flex-col relative overflow-hidden bg-[#E5E7EB]">
           {/* Device Toggles */}
-          <div className="absolute top-6 left-1/2 -translate-x-1/2 flex items-center bg-white shadow-md rounded-full p-1 border border-black/5 z-20">
+          <div className="absolute top-6 left-1/2 -translate-x-1/2 flex items-center bg-white shadow-md rounded-full p-1 border border-black/5 z-30">
             <button onClick={() => setViewport("desktop")} className={`flex items-center gap-2 px-6 py-2 text-xs font-semibold rounded-full transition-all ${viewport === "desktop" ? "bg-black text-white" : "text-black/60 hover:text-black"}`}>
               <Monitor size={14} /> Desktop
             </button>
@@ -807,7 +967,11 @@ function ClientBuilder() {
                 className={`transition-all duration-500 ease-in-out relative origin-top ${
                   viewport !== "desktop" ? "rounded-[40px] border-[12px] border-[#1C1C1E] bg-black h-[812px] overflow-hidden shadow-2xl shrink-0" : "bg-white shadow-2xl overflow-x-hidden rounded-lg w-full max-w-5xl min-h-full"
                 }`}
-                style={{ width: viewport !== "desktop" ? `${parseInt(viewport) + 24}px` : undefined }}
+                style={{
+                  width: viewport !== "desktop" ? `${parseInt(viewport) + 24}px` : undefined,
+                  // Contain position:fixed template navbars/audio buttons inside the preview frame so they never overlap the builder header
+                  transform: viewport === "desktop" ? "translate3d(0, 0, 0)" : undefined,
+                }}
              >
                {viewport !== "desktop" ? (
                  <IFramePreview className="w-full h-full bg-white" width={`${viewport}px`}>

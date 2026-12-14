@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, Outlet, useMatch } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { PageHero, SiteLayout } from "@/components/site/SiteLayout";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -26,10 +26,15 @@ export const Route = createFileRoute("/templates")({
 });
 
 function TemplatesPage() {
+  const isDetailRoute = useMatch({ from: "/templates/$slug", shouldThrow: false });
   const { data, isPending, isError } = useQuery({
     queryKey: ["templates"],
     queryFn: () => templateRepository.list(),
   });
+
+  if (isDetailRoute) {
+    return <Outlet />;
+  }
 
   return (
     <SiteLayout>

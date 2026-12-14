@@ -118,7 +118,7 @@ function AdminLayout() {
             </Button>
             <Button
               variant="outline"
-              className="border-white/20 text-white hover:bg-white/10 rounded-xl px-6 py-2.5"
+              className="bg-transparent border-white/25 text-white hover:bg-white/10 hover:text-white rounded-xl px-6 py-2.5"
               onClick={handleSignOut}
             >
               Sign Out

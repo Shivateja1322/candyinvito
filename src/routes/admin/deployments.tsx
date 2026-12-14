@@ -2,7 +2,16 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useState, useEffect } from "react";
 import { useAuth } from "../../lib/auth-context";
 import { supabase } from "../../lib/supabase";
-import { deploymentRequestRepository, invitationRepository } from "../../lib/repositories";
+import {
+  deploymentRequestRepository,
+  hostedDeploymentRepository,
+  invitationRepository,
+} from "../../lib/repositories";
+import {
+  buildPublicInvitationUrl,
+  resolvePublicSiteOrigin,
+  resolvePublishingStatus,
+} from "../../lib/publishing";
 import { toast } from "sonner";
 import {
   Loader2,
@@ -20,6 +29,8 @@ import {
   Mail,
   Trash2,
   Sparkles,
+  AlertTriangle,
+  RefreshCw,
 } from "lucide-react";
 import {
   Dialog,
@@ -30,7 +41,7 @@ import {
   DialogTitle,
 } from "../../components/ui/dialog";
 import { Button } from "../../components/ui/button";
-import { DeploymentRequest, Invitation } from "../../lib/types";
+import { DeploymentRequest, HostedDeployment, Invitation } from "../../lib/types";
 import {
   formatWeddingShareMessage,
   extractWeddingShareDetails,
@@ -43,14 +54,29 @@ export const Route = createFileRoute("/admin/deployments")({
 function DeploymentsPage() {
   const { user } = useAuth();
   const [requests, setRequests] = useState<
-    (DeploymentRequest & { invitation?: Invitation; clientEmail?: string; clientName?: string })[]
+    (DeploymentRequest & {
+      invitation?: Invitation | undefined;
+      hostedDeployment?: HostedDeployment | undefined;
+      clientEmail?: string | undefined;
+      clientName?: string | undefined;
+    })[]
   >([]);
   const [loading, setLoading] = useState(true);
   const [rejectId, setRejectId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState("");
   const [hostId, setHostId] = useState<string | null>(null);
-  const [hostDuration, setHostDuration] = useState("30");
+  const [hostDuration, setHostDuration] = useState("90");
+  const [customDays, setCustomDays] = useState("14");
   const [isHosting, setIsHosting] = useState(false);
+
+  const getSelectedDurationDays = () => {
+    const raw =
+      hostDuration === "custom"
+        ? parseInt(customDays, 10)
+        : parseInt(hostDuration, 10);
+    return Number.isFinite(raw) && raw > 0 ? Math.min(raw, 3650) : 90;
+  };
+  const [deployingRequestId, setDeployingRequestId] = useState<string | null>(null);
   const [rlsAdminWarning, setRlsAdminWarning] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
@@ -68,8 +94,9 @@ function DeploymentsPage() {
   const fetchRequests = async () => {
     try {
       setLoading(true);
-      const [data, usersRes, adminCheckRes] = await Promise.all([
+      const [data, depsData, usersRes, adminCheckRes] = await Promise.all([
         deploymentRequestRepository.list(),
+        hostedDeploymentRepository.list(),
         supabase.from("users").select("id, email, name"),
         supabase.rpc("is_admin"),
       ]);
@@ -83,14 +110,28 @@ function DeploymentsPage() {
       const userMap = new Map<string, { email: string; name: string }>();
       (usersRes.data || []).forEach((u) => userMap.set(u.id, { email: u.email, name: u.name }));
 
+      const depByReq = new Map<string, HostedDeployment>();
+      const depByInv = new Map<string, HostedDeployment>();
+      depsData.forEach((d) => {
+        if (d.deployment_request_id && !depByReq.has(d.deployment_request_id)) {
+          depByReq.set(d.deployment_request_id, d);
+        }
+        if (!depByInv.has(d.invitation_id)) {
+          depByInv.set(d.invitation_id, d);
+        }
+      });
+
       const enriched = await Promise.all(
         data.map(async (req) => {
           try {
             const inv = await invitationRepository.get(req.invitation_id);
             const clientInfo = userMap.get(req.requested_by);
+            const matchedDep =
+              depByReq.get(req.id) || depByInv.get(req.invitation_id) || undefined;
             return {
               ...req,
               invitation: inv || undefined,
+              hostedDeployment: matchedDep,
               clientEmail: clientInfo?.email || "",
               clientName: clientInfo?.name || "",
             };
@@ -110,10 +151,12 @@ function DeploymentsPage() {
   useEffect(() => {
     fetchRequests();
 
-    // Enable realtime sync on deployment requests
     const channel = supabase
       .channel("admin-deployments-sync")
       .on("postgres_changes", { event: "*", schema: "public", table: "deployment_requests" }, () =>
+        fetchRequests(),
+      )
+      .on("postgres_changes", { event: "*", schema: "public", table: "deployments" }, () =>
         fetchRequests(),
       )
       .subscribe();
@@ -123,47 +166,44 @@ function DeploymentsPage() {
     };
   }, []);
 
-  const handleApprove = async (req: DeploymentRequest) => {
-    if (!window.confirm("Approve this deployment request? The client will be notified.")) return;
-    try {
-      await deploymentRequestRepository.updateStatus(req.id, "APPROVED", user?.id || "");
-      toast.success("Request approved! You can now provision hosting.");
-      fetchRequests();
-    } catch (err: any) {
-      toast.error(err.message || "Failed to approve request.");
-    }
-  };
-
-  const handleHost = async (
+  const handleApproveAndDeploy = async (
     reqId: string,
-    invitationId?: string,
+    invitationId: string,
     reqItem?: any,
+    durationOverride?: number,
   ) => {
+    if (isHosting) return;
     try {
       setIsHosting(true);
-      const hostedAt = new Date();
-      const expiresAt = new Date(hostedAt.getTime() + parseInt(hostDuration) * 24 * 60 * 60 * 1000);
+      setDeployingRequestId(reqId);
+      const durationDays = durationOverride || getSelectedDurationDays();
+      const vercelOrigin = resolvePublicSiteOrigin();
 
-      // 1. Update deployment request status
-      await deploymentRequestRepository.updateStatus(reqId, "HOSTED", user?.id || "", undefined, {
-        hosted_at: hostedAt.toISOString(),
-        expires_at: expiresAt.toISOString(),
+      const res = await deploymentRequestRepository.approveAndDeploy({
+        requestId: reqId,
+        invitationId,
+        durationDays,
+        origin: vercelOrigin,
       });
 
-      // 2. Ensure invitation status is Published in database
-      if (invitationId) {
-        await invitationRepository.update(invitationId, { status: "Published" });
+      setHostId(null);
+      await fetchRequests();
+
+      if (!res.ok) {
+        toast.error(res.error || "Deployment failed during verification. Click Retry to re-attempt.");
+        return;
       }
 
-      toast.success("Invitation is now Hosted and Live for guests!");
-      setHostId(null);
-      fetchRequests();
+      toast.success(`Deployed to Vercel for ${durationDays} days!`);
 
-      // Open congratulations notification dialog to easily send live link to the client
-      const liveUrl = `${typeof window !== "undefined" ? window.location.origin : ""}/i/${reqItem?.invitation?.slug || ""}`;
+      const liveUrl =
+        res.publicUrl ||
+        buildPublicInvitationUrl(reqItem?.invitation?.slug, vercelOrigin) ||
+        "";
+      const shareOrigin = liveUrl ? new URL(liveUrl).origin : vercelOrigin;
       const shareDetails = extractWeddingShareDetails(
         reqItem?.invitation,
-        typeof window !== "undefined" ? window.location.origin : "",
+        shareOrigin,
       );
       const formattedAnnouncement = formatWeddingShareMessage(shareDetails);
       const customMessage = `Dear ${reqItem?.clientName || "Valued Couple"},\n\nCongratulations! We are delighted to share that your luxury wedding invitation for ${shareDetails.coupleNames} is now officially HOSTED & LIVE!\n\nHere is your ready-to-send guest announcement:\n----------------------------------------\n${formattedAnnouncement}\n----------------------------------------\n\nYour guests can now view your full invitation, interactive schedule, and submit RSVPs.\n\nWarm regards,\nCandyInvito Studio`;
@@ -177,13 +217,19 @@ function DeploymentsPage() {
         customMessage,
       });
     } catch (err: any) {
-      toast.error(err.message || "Failed to host invitation.");
+      toast.error(err.message || "Failed to deploy invitation.");
+      await fetchRequests();
     } finally {
       setIsHosting(false);
+      setDeployingRequestId(null);
     }
   };
 
-  const handleDeleteDeployment = async (reqId: string, isHosted: boolean) => {
+  const handleDeleteDeployment = async (
+    reqId: string,
+    invitationId: string,
+    isHosted: boolean,
+  ) => {
     const confirmMessage = isHosted
       ? "Delete this hosted deployment? The live link will be taken down and the invitation will return to Draft."
       : "Delete this deployment request?";
@@ -191,7 +237,7 @@ function DeploymentsPage() {
     if (!window.confirm(confirmMessage)) return;
 
     try {
-      await deploymentRequestRepository.remove(reqId);
+      await deploymentRequestRepository.remove(reqId, invitationId);
       toast.success(
         isHosted
           ? "Hosted deployment deleted and live link taken down."
@@ -203,20 +249,15 @@ function DeploymentsPage() {
     }
   };
 
-  const handleReject = async (reqId: string) => {
+  const handleReject = async (reqId: string, invitationId: string) => {
     if (!rejectReason.trim()) {
       toast.error("Please provide a rejection reason.");
       return;
     }
-    if (!window.confirm("Reject this deployment request?")) return;
+    if (!window.confirm("Reject this deployment request? No deployment will be triggered.")) return;
     try {
-      await deploymentRequestRepository.updateStatus(
-        reqId,
-        "REJECTED",
-        user?.id || "",
-        rejectReason,
-      );
-      toast.success("Request rejected.");
+      await deploymentRequestRepository.reject(reqId, invitationId, rejectReason.trim());
+      toast.success("Request rejected and returned to client for edits.");
       setRejectId(null);
       setRejectReason("");
       fetchRequests();
@@ -253,11 +294,23 @@ function DeploymentsPage() {
   };
 
   const filteredRequests = requests.filter((req) => {
-    if (statusFilter !== "ALL" && req.status !== statusFilter) return false;
+    const summary = resolvePublishingStatus(
+      req.invitation,
+      req,
+      req.hostedDeployment,
+    );
+    if (statusFilter !== "ALL") {
+      if (statusFilter === "DEPLOYMENT_FAILED") {
+        if (summary.state !== "DEPLOYMENT_FAILED") return false;
+      } else if (req.status !== statusFilter) {
+        return false;
+      }
+    }
     if (searchTerm) {
       const term = searchTerm.toLowerCase();
       return (
         req.id.toLowerCase().includes(term) ||
+        req.invitation_id.toLowerCase().includes(term) ||
         req.requested_by.toLowerCase().includes(term) ||
         (req.clientEmail || "").toLowerCase().includes(term) ||
         (req.clientName || "").toLowerCase().includes(term) ||
@@ -317,7 +370,8 @@ function DeploymentsPage() {
         >
           <option value="ALL">All Statuses</option>
           <option value="PENDING">Pending Review</option>
-          <option value="APPROVED">Approved (Ready to Host)</option>
+          <option value="APPROVED">Approved (Awaiting Deploy)</option>
+          <option value="DEPLOYMENT_FAILED">Deployment Failed</option>
           <option value="HOSTED">Hosted & Live</option>
           <option value="REJECTED">Rejected</option>
         </select>
@@ -360,11 +414,16 @@ function DeploymentsPage() {
               <tbody className="divide-y divide-[#201814]/5">
                 {filteredRequests.map((req) => {
                   const invSlug = req.invitation?.slug;
-                  const liveUrl = invSlug
-                    ? `${typeof window !== "undefined" ? window.location.origin : ""}/i/${invSlug}`
-                    : "";
+                  const summary = resolvePublishingStatus(
+                    req.invitation,
+                    req,
+                    req.hostedDeployment,
+                  );
+                  const liveUrl = summary.publicUrl || "";
                   const previewUrl = invSlug ? `/i/${invSlug}?mode=preview` : "";
-                  const isHosted = req.status === "HOSTED";
+                  const isHosted = summary.state === "PUBLISHED";
+                  const isFailed = summary.state === "DEPLOYMENT_FAILED";
+                  const isRowDeploying = deployingRequestId === req.id || summary.state === "DEPLOYING";
 
                   return (
                     <tr key={req.id} className="hover:bg-[#FAF9F6]/60 transition-colors">
@@ -382,10 +441,10 @@ function DeploymentsPage() {
                             {req.invitation?.couple_names || req.invitation?.title || "Untitled Invitation"}
                           </span>
                           <span className="text-xs text-[#201814]/70 mt-0.5">
-                            Client: <strong>{req.clientName || "Client"}</strong> ({req.clientEmail || req.requested_by.substring(0, 8)})
+                            Owner: <strong>{req.clientName || "Client"}</strong> ({req.clientEmail || req.requested_by.substring(0, 8)})
                           </span>
-                          <span className="text-xs text-[#201814]/50 font-mono mt-0.5">
-                            /i/{req.invitation?.slug}
+                          <span className="text-[11px] text-[#201814]/50 font-mono mt-0.5">
+                            /i/{req.invitation?.slug} · ID: {req.invitation_id.substring(0, 8)}
                           </span>
                         </div>
                       </td>
@@ -395,35 +454,43 @@ function DeploymentsPage() {
                           <div>
                             <span
                               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                                req.status === "HOSTED"
-                                  ? "bg-indigo-100 text-indigo-800 border border-indigo-200"
-                                  : req.status === "APPROVED"
-                                    ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
-                                    : req.status === "PENDING"
+                                isHosted
+                                  ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                                  : isRowDeploying || summary.state === "APPROVED"
+                                    ? "bg-indigo-100 text-indigo-800 border border-indigo-200"
+                                    : summary.state === "PENDING_APPROVAL"
                                       ? "bg-amber-100 text-amber-800 border border-amber-200"
                                       : "bg-rose-100 text-rose-800 border border-rose-200"
                               }`}
                             >
-                              {req.status === "HOSTED" && <Globe size={11} />}
-                              {req.status === "APPROVED" && <CheckCircle2 size={11} />}
-                              {req.status === "PENDING" && <Clock size={11} />}
-                              {req.status === "REJECTED" && <XCircle size={11} />}
-                              {req.status}
+                              {isHosted && <Globe size={11} />}
+                              {(isRowDeploying || summary.state === "APPROVED") && <CheckCircle2 size={11} />}
+                              {summary.state === "PENDING_APPROVAL" && <Clock size={11} />}
+                              {summary.state === "REJECTED" && <XCircle size={11} />}
+                              {isFailed && <AlertTriangle size={11} />}
+                              {isRowDeploying ? "Deploying..." : summary.label}
                             </span>
                           </div>
 
-                          {req.status === "HOSTED" && (
+                          {isHosted && (
                             <div className="flex flex-col gap-1 mt-1">
-                              {req.expires_at && (
-                                <span className="text-[11px] text-indigo-700 font-semibold flex items-center gap-1">
-                                  <Calendar size={11} /> Expires: {new Date(req.expires_at).toLocaleDateString()}
+                              {summary.expiresAt && (
+                                <span className="text-[11px] text-emerald-700 font-semibold flex items-center gap-1">
+                                  <Calendar size={11} />
+                                  {summary.durationDays ? `${summary.durationDays}d · ` : ""}
+                                  Expires: {new Date(summary.expiresAt).toLocaleDateString()}
                                 </span>
                               )}
                               {liveUrl && (
                                 <div className="flex items-center gap-1.5 mt-0.5">
-                                  <span className="text-[10px] text-black/50 font-mono truncate max-w-[200px]">
+                                  <a
+                                    href={liveUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="text-[10px] text-indigo-700 hover:underline font-mono truncate max-w-[240px]"
+                                  >
                                     {liveUrl}
-                                  </span>
+                                  </a>
                                   <button
                                     onClick={() => copyToClipboard(liveUrl)}
                                     className="p-1 text-[#DCA963] hover:text-[#201814] rounded transition-colors"
@@ -436,9 +503,21 @@ function DeploymentsPage() {
                             </div>
                           )}
 
-                          {req.rejection_reason && (
+                          {summary.isExpired && (
+                            <p className="text-xs text-amber-700 font-medium">
+                              Hosting window ended{summary.expiresAt ? ` on ${new Date(summary.expiresAt).toLocaleDateString()}` : ""}.
+                            </p>
+                          )}
+
+                          {summary.state === "REJECTED" && summary.rejectionReason && (
                             <p className="text-xs text-rose-600 font-medium">
-                              Reason: {req.rejection_reason}
+                              Reason: {summary.rejectionReason}
+                            </p>
+                          )}
+
+                          {isFailed && (
+                            <p className="text-xs text-rose-600 font-medium">
+                              Error: {summary.errorMessage || "Deployment verification failed."}
                             </p>
                           )}
                         </div>
@@ -453,35 +532,33 @@ function DeploymentsPage() {
                               target="_blank"
                               rel="noreferrer"
                               className="p-2 text-black/50 hover:text-black hover:bg-black/5 rounded-xl transition-colors shadow-2xs"
-                              title="Preview Full Design"
+                              title="Inspect Full Invitation"
                             >
                               <Eye size={15} />
                             </a>
                           )}
 
                           {/* Action when PENDING */}
-                          {req.status === "PENDING" && rejectId !== req.id && hostId !== req.id && (
-                            <>
-                              <button
-                                onClick={() => setRejectId(req.id)}
-                                className="px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-xl transition-colors"
-                              >
-                                Reject
-                              </button>
-                              <button
-                                onClick={() => handleApprove(req)}
-                                className="px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors shadow-xs"
-                              >
-                                Approve
-                              </button>
-                              <button
-                                onClick={() => setHostId(req.id)}
-                                className="px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-colors shadow-xs flex items-center gap-1.5"
-                              >
-                                <Globe size={13} /> Host Live
-                              </button>
-                            </>
-                          )}
+                          {summary.state === "PENDING_APPROVAL" &&
+                            rejectId !== req.id &&
+                            hostId !== req.id && (
+                              <>
+                                <button
+                                  onClick={() => setRejectId(req.id)}
+                                  disabled={isHosting}
+                                  className="px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-xl transition-colors disabled:opacity-50"
+                                >
+                                  Reject
+                                </button>
+                                <button
+                                  onClick={() => setHostId(req.id)}
+                                  disabled={isHosting}
+                                  className="px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-colors shadow-xs flex items-center gap-1.5 disabled:opacity-50"
+                                >
+                                  <Globe size={13} /> Approve & Deploy
+                                </button>
+                              </>
+                            )}
 
                           {/* Rejection input box */}
                           {rejectId === req.id && (
@@ -491,7 +568,7 @@ function DeploymentsPage() {
                                 placeholder="Rejection reason..."
                                 value={rejectReason}
                                 onChange={(e) => setRejectReason(e.target.value)}
-                                className="text-xs border border-rose-300 rounded-xl px-2.5 py-1.5 outline-none focus:border-rose-500 w-40"
+                                className="text-xs border border-rose-300 rounded-xl px-2.5 py-1.5 outline-none focus:border-rose-500 w-44"
                                 autoFocus
                               />
                               <button
@@ -504,37 +581,91 @@ function DeploymentsPage() {
                                 Cancel
                               </button>
                               <button
-                                onClick={() => handleReject(req.id)}
+                                onClick={() => handleReject(req.id, req.invitation_id)}
                                 className="text-xs bg-rose-600 text-white font-bold px-3 py-1.5 rounded-xl hover:bg-rose-700 shadow-2xs"
                               >
-                                Confirm
+                                Confirm Reject
                               </button>
                             </div>
                           )}
 
-                          {/* Action when APPROVED -> Host Form */}
-                          {req.status === "APPROVED" && hostId !== req.id && (
+                          {/* Retry or Deploy when APPROVED or DEPLOYMENT_FAILED */}
+                          {(summary.state === "APPROVED" || isFailed) &&
+                            hostId !== req.id && (
+                              <button
+                                onClick={() =>
+                                  handleApproveAndDeploy(
+                                    req.id,
+                                    req.invitation_id,
+                                    req,
+                                  )
+                                }
+                                disabled={isHosting}
+                                className={`px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider text-white rounded-xl transition-colors shadow-xs flex items-center gap-1.5 disabled:opacity-50 ${
+                                  isFailed
+                                    ? "bg-rose-600 hover:bg-rose-700"
+                                    : "bg-indigo-600 hover:bg-indigo-700"
+                                }`}
+                              >
+                                {isRowDeploying ? (
+                                  <Loader2 size={13} className="animate-spin" />
+                                ) : (
+                                  <RefreshCw size={13} />
+                                )}
+                                {isRowDeploying
+                                  ? "Deploying..."
+                                  : isFailed
+                                    ? "Retry Deployment"
+                                    : "Deploy Live"}
+                              </button>
+                            )}
+
+                          {/* Extend / Re-Deploy when EXPIRED */}
+                          {summary.isExpired && hostId !== req.id && (
                             <button
                               onClick={() => setHostId(req.id)}
-                              className="px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-colors shadow-xs flex items-center gap-1.5"
+                              disabled={isHosting}
+                              className="px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider text-white bg-amber-600 hover:bg-amber-700 rounded-xl transition-colors shadow-xs flex items-center gap-1.5 disabled:opacity-50"
                             >
-                              <Globe size={13} /> Host Live
+                              <RefreshCw size={13} /> Extend / Re-Deploy
                             </button>
                           )}
 
                           {hostId === req.id && (
-                            <div className="flex items-center gap-2 bg-indigo-50 border border-indigo-200 p-2 rounded-2xl">
+                            <div className="flex flex-wrap items-center gap-2 bg-indigo-50 border border-indigo-200 p-2 rounded-2xl">
                               <select
                                 value={hostDuration}
                                 onChange={(e) => setHostDuration(e.target.value)}
                                 disabled={isHosting}
                                 className="text-xs bg-white border border-indigo-200 rounded-lg px-2 py-1 outline-none font-semibold"
                               >
+                                <option value="1">1 Day</option>
                                 <option value="7">7 Days</option>
+                                <option value="14">14 Days</option>
                                 <option value="30">30 Days</option>
                                 <option value="90">90 Days</option>
-                                <option value="365">1 Year</option>
+                                <option value="180">180 Days</option>
+                                <option value="365">1 Year (365d)</option>
+                                <option value="custom">Custom Days</option>
                               </select>
+                              {hostDuration === "custom" && (
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={3650}
+                                  value={customDays}
+                                  onChange={(e) => setCustomDays(e.target.value)}
+                                  disabled={isHosting}
+                                  className="w-16 text-xs bg-white border border-indigo-200 rounded-lg px-2 py-1 outline-none font-semibold"
+                                  aria-label="Custom duration days"
+                                />
+                              )}
+                              <span className="text-[10px] text-indigo-800/80 font-medium">
+                                Until{" "}
+                                {new Date(
+                                  Date.now() + getSelectedDurationDays() * 86400000,
+                                ).toLocaleDateString()}
+                              </span>
                               <button
                                 onClick={() => setHostId(null)}
                                 disabled={isHosting}
@@ -543,22 +674,27 @@ function DeploymentsPage() {
                                 Cancel
                               </button>
                               <button
-                                onClick={() => handleHost(req.id, req.invitation_id, req)}
+                                onClick={() =>
+                                  handleApproveAndDeploy(req.id, req.invitation_id, req)
+                                }
                                 disabled={isHosting}
                                 className="text-xs bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-3 py-1 rounded-lg shadow-2xs disabled:opacity-50"
                               >
-                                {isHosting ? "Hosting..." : "Confirm"}
+                                {isRowDeploying ? "Deploying..." : "Confirm & Deploy"}
                               </button>
                             </div>
                           )}
 
-                          {/* Action when HOSTED -> Send Congratulations to Client button */}
-                          {req.status === "HOSTED" && (
+                          {/* Action when PUBLISHED -> Send Congratulations to Client button */}
+                          {isHosted && (
                             <button
                               onClick={() => {
+                                const shareOrigin = liveUrl
+                                  ? new URL(liveUrl).origin
+                                  : resolvePublicSiteOrigin();
                                 const shareDetails = extractWeddingShareDetails(
                                   req.invitation,
-                                  typeof window !== "undefined" ? window.location.origin : "",
+                                  shareOrigin,
                                 );
                                 const formattedAnnouncement = formatWeddingShareMessage(shareDetails);
                                 const customMessage = `Dear ${req.clientName || "Valued Couple"},\n\nCongratulations! We are delighted to share that your luxury wedding invitation for ${shareDetails.coupleNames} is now officially HOSTED & LIVE!\n\nHere is your ready-to-send guest announcement:\n----------------------------------------\n${formattedAnnouncement}\n----------------------------------------\n\nYour guests can now view your full invitation, interactive schedule, and submit RSVPs.\n\nWarm regards,\nCandyInvito Studio`;
@@ -581,7 +717,9 @@ function DeploymentsPage() {
 
                           {/* Option to Delete / Take down deployment request */}
                           <button
-                            onClick={() => handleDeleteDeployment(req.id, isHosted)}
+                            onClick={() =>
+                              handleDeleteDeployment(req.id, req.invitation_id, isHosted)
+                            }
                             className="p-1.5 text-black/40 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-colors"
                             title={isHosted ? "Delete & Unhost Live Invitation" : "Delete Deployment Request"}
                           >

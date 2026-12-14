@@ -80,7 +80,7 @@ export default function ContemporaryNoir({ data, invitationId }: ContemporaryNoi
         <HeroMedia
           type={hero?.video_url ? "video" : "image"}
           src={hero?.video_url || hero?.image_url}
-          fallbackSrc="https://images.unsplash.com/photo-1571266028243-cb40fce7573b?q=80&w=2070&auto=format&fit=crop"
+          fallbackSrc="https://images.unsplash.com/photo-1519741497674-611481863552?q=80&w=2070&auto=format&fit=crop"
           overlay="bg-[#0A0A0A]/40"
         />
 
@@ -287,7 +287,7 @@ export default function ContemporaryNoir({ data, invitationId }: ContemporaryNoi
         <section id="venue" className="py-32 md:py-48 px-6 bg-[#0A0A0A]">
           <div className="max-w-6xl mx-auto relative">
             <Reveal animation="fade-up" duration={1.5} className="aspect-[16/9] w-full overflow-hidden relative">
-              <EditableImage path="venue.image_url" defaultSrc="https://images.unsplash.com/photo-1574360341773-45542a2080fa?q=80&w=2070&auto=format&fit=crop" className="w-full h-auto object-contain opacity-50 grayscale" />
+              <EditableImage path="venue.image_url" defaultSrc="https://images.unsplash.com/photo-1511285560929-80b456fea0bc?q=80&w=2069&auto=format&fit=crop" className="w-full h-auto object-contain opacity-50 grayscale" />
             </Reveal>
 
             <Reveal animation="fade-up" duration={1.5} delay={0.4} className="relative -mt-24 md:-mt-48 z-10 bg-[#111111] border border-[#1B1B1B] p-12 md:p-20 max-w-2xl mx-auto text-center shadow-2xl">
