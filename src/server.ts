@@ -48,8 +48,41 @@ function isH3SwallowedErrorBody(body: string): boolean {
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
+      // Ensure reverse-proxied requests (Vercel Edge -> Node) preserve https: and forwarded host for CSRF/origin checks
+      let effectiveRequest = request;
+      try {
+        const forwardedProto = request.headers
+          .get("x-forwarded-proto")
+          ?.split(",")[0]
+          ?.trim()
+          .toLowerCase();
+        const forwardedHost = request.headers
+          .get("x-forwarded-host")
+          ?.split(",")[0]
+          ?.trim();
+        const reqUrl = new URL(request.url);
+        if (
+          forwardedProto === "https" &&
+          (reqUrl.protocol !== "https:" || (forwardedHost && reqUrl.host !== forwardedHost))
+        ) {
+          reqUrl.protocol = "https:";
+          if (forwardedHost && /^[a-z0-9.:-]+$/i.test(forwardedHost)) {
+            reqUrl.host = forwardedHost;
+          }
+          const init: RequestInit & { duplex?: "half" } = {
+            method: request.method,
+            headers: request.headers,
+          };
+          if (request.method !== "GET" && request.method !== "HEAD" && request.body !== null) {
+            init.body = request.body;
+            init.duplex = "half";
+          }
+          effectiveRequest = new Request(reqUrl.toString(), init);
+        }
+      } catch {}
+
       const handler = await getServerEntry();
-      const response = await handler.fetch(request, env, ctx);
+      const response = await handler.fetch(effectiveRequest, env, ctx);
       return await normalizeCatastrophicSsrResponse(response);
     } catch (error) {
       console.error(error);

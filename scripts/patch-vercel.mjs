@@ -19,18 +19,22 @@ function safeWrite(filePath, data, retries = 5) {
 }
 
 if (fs.existsSync(serverFuncDir)) {
-  // 1. Configure .vc-config.json for standard Node.js (req, res) Serverless execution
+  // 1. Configure .vc-config.json for standard Node.js (req, res) Serverless execution while preserving Nitro's Node runtime
   if (fs.existsSync(vcConfigPath)) {
     try {
+      let existingConfig = {};
+      try {
+        existingConfig = JSON.parse(fs.readFileSync(vcConfigPath, "utf8"));
+      } catch {}
       const vcConfig = {
         handler: "index.mjs",
         launcherType: "Nodejs",
         shouldAddHelpers: true,
         supportsResponseStreaming: false,
-        runtime: "nodejs20.x"
+        runtime: existingConfig.runtime || "nodejs22.x"
       };
       safeWrite(vcConfigPath, JSON.stringify(vcConfig, null, 2));
-      console.log("[patch-vercel] Successfully configured .vc-config.json for standard Node.js (req, res) execution");
+      console.log(`[patch-vercel] Successfully configured .vc-config.json for Node.js execution (${vcConfig.runtime})`);
     } catch (e) {
       console.error("[patch-vercel] Failed to patch .vc-config.json:", e);
     }
@@ -80,7 +84,17 @@ function __spreadArray(to, from, pack) {
       console.log("[patch-vercel] Successfully inlined tslib helpers");
     }
 
-    // 3. Replace the nodeHandler function with a bulletproof, exception-safe version including rawHeaders polyfill
+    // 3. Ensure srvx trusts reverse-proxy headers (x-forwarded-proto / x-forwarded-host) on Vercel
+    const toNodeHandlerCall = "toNodeHandler(useNitroApp().fetch)";
+    if (content.includes(toNodeHandlerCall)) {
+      content = content.replace(
+        toNodeHandlerCall,
+        "toNodeHandler(useNitroApp().fetch, { trustProxy: true })",
+      );
+      console.log("[patch-vercel] Enabled trustProxy: true on Nitro Vercel toNodeHandler");
+    }
+
+    // 4. Replace the nodeHandler function with a bulletproof, exception-safe version including rawHeaders polyfill
     const nodeHandlerRegex = /function nodeHandler\(req, res\) \{[\s\S]*?return handler\(req, res\);\s*\}/;
     
     if (nodeHandlerRegex.test(content)) {
@@ -105,6 +119,17 @@ function __spreadArray(to, from, pack) {
 							return ip ??= h?.split?.(",").shift()?.trim();
 						}
 					});
+				} catch {}
+				try {
+					if (req.socket.encrypted === undefined) {
+						Object.defineProperty(req.socket, "encrypted", {
+							configurable: true,
+							get() {
+								const proto = req.headers ? req.headers["x-forwarded-proto"] : undefined;
+								return typeof proto === "string" && proto.split(",")[0].trim().toLowerCase() === "https";
+							}
+						});
+					}
 				} catch {}
 			}
 		}

@@ -416,16 +416,26 @@ function ClientBuilder() {
     setPublishFeedback(null);
     try {
       setSaveStatus("saving");
+      const trimmedEdited = editedTitle.trim();
+      const recordForPublish =
+        isEditingTitle && trimmedEdited
+          ? { ...invitationRecord, couple_names: trimmedEdited, title: trimmedEdited }
+          : invitationRecord;
+      if (isEditingTitle && trimmedEdited) {
+        manualTitleOverride.current = true;
+        setIsEditingTitle(false);
+      }
+
       const savedInv = await saveToDb(
         {
-          ...invitationRecord,
+          ...recordForPublish,
           // Preserve current status until backend submitPublishRequest atomically transitions to Ready
-          status: invitationRecord.status || "Draft",
+          status: recordForPublish.status || "Draft",
         } as any,
         { throwOnError: true, skipNavigate: true },
       );
 
-      const targetInv = savedInv || invitationRecord;
+      const targetInv = savedInv || recordForPublish;
       const requesterId = targetInv.client_id || user.id;
       const res = await deploymentRequestRepository.submitPublishRequest(
         targetInv.id,
@@ -618,6 +628,23 @@ function ClientBuilder() {
                         );
                         setSaveStatus("unsaved");
                       }
+                    }
+                  }}
+                  onBlur={() => {
+                    setIsEditingTitle(false);
+                    if (editedTitle.trim() && editedTitle.trim() !== (invitationRecord?.couple_names || "")) {
+                      manualTitleOverride.current = true;
+                      const trimmed = editedTitle.trim();
+                      setInvitationRecord((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              couple_names: trimmed,
+                              title: trimmed,
+                            }
+                          : prev,
+                      );
+                      setSaveStatus("unsaved");
                     }
                   }}
                   className="text-xs font-serif font-bold text-[#201814] bg-white border border-[#DCA963] rounded-lg px-2 py-0.5 outline-none max-w-[180px]"
