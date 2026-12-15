@@ -13,7 +13,7 @@ This platform provides:
 - **Frontend**: React 19, Vite, Tailwind CSS v4, Radix UI, Framer Motion
 - **Routing**: TanStack Router
 - **Backend / Database**: Supabase (PostgreSQL, Auth, Storage)
-- **Deployment**: Vercel
+- **Deployment**: Cloudflare Workers (Vite + TanStack Start + Nitro)
 
 ## Local Development
 To run this project locally:
@@ -30,7 +30,7 @@ To run this project locally:
    `
 
 3. **Set up Environment Variables:**
-   Create a .env file in the root directory and add your Supabase credentials:
+   Copy `.env.example` to `.env` and replace the example values with your Supabase project URL and public anon/publishable key:
    `env
    VITE_SUPABASE_URL=your_supabase_url
    VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
@@ -42,7 +42,4 @@ To run this project locally:
    `
 
 ## Production Deployment
-The project is configured for seamless deployment on Vercel:
-1. Import the repository into Vercel.
-2. Add the VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY environment variables.
-3. Vercel will automatically detect the Vite build settings and deploy the application.
+Deploy the app to Cloudflare Workers. Configure the required build-time public variables and server runtime variables as described in [PRODUCTION_DEPLOYMENT_GUIDE.md](PRODUCTION_DEPLOYMENT_GUIDE.md).

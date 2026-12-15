@@ -114,23 +114,41 @@ Expected:
 
 ### Required environment variables
 
-Set build-time variables for the Vite-prefixed public settings, and runtime Worker variables/secrets for server settings:
+Configure public browser-build variables in the Cloudflare dashboard at **Workers & Pages > CandyInvito Worker > Settings > Build > Build variables and secrets** ([Cloudflare Workers Builds configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)). These variables are read by Vite during `npm run build`; changing only Worker runtime variables does not update the browser bundle. Save changes and trigger a new production build.
+
+Set these as build variables (not secrets):
 
 ```text
-VITE_SUPABASE_URL=https://ushrpnifluurtqkpcysx.supabase.co
-VITE_SUPABASE_ANON_KEY=<Supabase publishable/anon key>
+VITE_SUPABASE_URL=https://<your-project-ref>.supabase.co
+VITE_SUPABASE_ANON_KEY=<Supabase publishable-or-anon key>
 VITE_PUBLIC_SITE_URL=<public Cloudflare Worker domain>
+```
+
+Get the URL and publishable/anon key from the Supabase project's API settings. The URL and anon key are public client configuration and will be included in the browser bundle. The production build now fails with a clear error if either required value is missing, malformed, or still a placeholder.
+
+Configure server runtime values at **Workers & Pages > CandyInvito Worker > Settings > Variables and Secrets** for the **Production** environment:
+
+```text
+SUPABASE_URL=https://<your-project-ref>.supabase.co
+SUPABASE_ANON_KEY=<Supabase publishable-or-anon key>
 PUBLIC_SITE_URL=<public Cloudflare Worker domain>
+```
+
+Add this as a Worker secret in the same Production environment:
+
+```text
 SUPABASE_SERVICE_ROLE_KEY=<Supabase service-role key>
 ```
 
-Optional:
+`SUPABASE_SERVICE_ROLE_KEY` is required for server-side admin database operations and user management. It must remain a runtime secret; never add a `VITE_` prefix or place it in a build variable, `.env.example`, or browser code.
+
+Optional server-side secret:
 
 ```text
 VERCEL_DEPLOY_HOOK_URL=<Vercel deploy hook URL>
 ```
 
-Store `SUPABASE_SERVICE_ROLE_KEY` and any `VERCEL_DEPLOY_HOOK_URL` only as server-side Worker secrets. Never use a `VITE_` prefix for either.
+Only configure this optional secret if the existing integration is intentionally used to trigger a separate Vercel deployment.
 
 ### Invitation deployment behavior
 
@@ -139,6 +157,7 @@ The application uses a shared TanStack Start Worker with dynamic invitation rout
 Therefore:
 
 - `SUPABASE_SERVICE_ROLE_KEY` is required for secure server operations and admin user creation.
+- `SUPABASE_URL` and `SUPABASE_ANON_KEY` provide the public Supabase configuration to Worker server functions at runtime.
 - `VERCEL_DEPLOY_HOOK_URL` is optional and only applies if the existing server-side integration is intentionally used to trigger a separate Vercel deployment.
 - If no hook is configured, approval may activate the already-deployed dynamic application. It must still pass public route and Supabase visibility verification before PUBLISHED is saved.
 

@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { getSupabasePublicConfig } from "./supabase-config";
 import {
   DEFAULT_PRODUCTION_ORIGIN,
   DEPLOYMENT_FAILED_PREFIX,
@@ -29,22 +30,11 @@ export interface PublishingCoreDeps {
 }
 
 function resolveSupabaseConfig(input: ServerAuthInput) {
-  const url =
-    input.supabaseUrl ||
-    process.env["VITE_SUPABASE_URL"] ||
-    process.env["SUPABASE_URL"] ||
-    "";
-  const anonKey =
-    input.supabaseKey ||
-    process.env["VITE_SUPABASE_ANON_KEY"] ||
-    process.env["SUPABASE_ANON_KEY"] ||
-    "";
-
-  if (!url || !anonKey || url.includes("placeholder.supabase.co")) {
-    throw new Error("Supabase configuration is missing on the server.");
-  }
-
-  return { url, anonKey };
+  return getSupabasePublicConfig(
+    process.env["SUPABASE_URL"] || process.env["VITE_SUPABASE_URL"] || input.supabaseUrl,
+    process.env["SUPABASE_ANON_KEY"] || process.env["VITE_SUPABASE_ANON_KEY"] || input.supabaseKey,
+    { production: process.env["NODE_ENV"] === "production" },
+  );
 }
 
 export async function getVerifiedActor(input: ServerAuthInput): Promise<ActorContext> {

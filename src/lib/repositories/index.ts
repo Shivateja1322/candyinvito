@@ -1,4 +1,4 @@
-import { supabase } from "../supabase";
+import { supabase, supabaseConfig } from "../supabase";
 import { resolvePublicSiteOrigin } from "../publishing";
 import {
   serverApproveAndDeploy,
@@ -38,8 +38,8 @@ async function getClientServerArgs() {
   return {
     accessToken: data?.session?.access_token || "",
     origin: resolvePublicSiteOrigin(),
-    supabaseUrl: import.meta.env["VITE_SUPABASE_URL"] || "",
-    supabaseKey: import.meta.env["VITE_SUPABASE_ANON_KEY"] || "",
+    supabaseUrl: supabaseConfig.url,
+    supabaseKey: supabaseConfig.anonKey,
   };
 }
 

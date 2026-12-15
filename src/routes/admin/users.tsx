@@ -3,7 +3,7 @@ import { useState, useEffect } from "react";
 import { createServerFn } from "@tanstack/react-start";
 import { createClient } from "@supabase/supabase-js";
 import { useAuth } from "../../lib/auth-context";
-import { supabase } from "../../lib/supabase";
+import { supabase, supabaseConfig } from "../../lib/supabase";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
@@ -140,8 +140,6 @@ function UserManagement() {
 
     setIsCreating(true);
     try {
-      const url = import.meta.env["VITE_SUPABASE_URL"];
-      const key = import.meta.env["VITE_SUPABASE_ANON_KEY"];
       const { data: sessionData } = await supabase.auth.getSession();
       const accessToken = sessionData.session?.access_token;
       if (!accessToken) throw new Error("Please sign in again.");
@@ -152,8 +150,8 @@ function UserManagement() {
           role: newUserRole,
           name: newUserName,
           accessToken,
-          supabaseUrl: url,
-          supabaseKey: key,
+          supabaseUrl: supabaseConfig.url,
+          supabaseKey: supabaseConfig.anonKey,
         },
       });
       if (result.error) throw new Error(result.error);
@@ -248,13 +246,16 @@ function UserManagement() {
 
       if (rpcErr) {
         // Fallback: send password reset email if RPC is not installed
-        const url = import.meta.env["VITE_SUPABASE_URL"];
-        const key = import.meta.env["VITE_SUPABASE_ANON_KEY"];
         const { data: sessionData } = await supabase.auth.getSession();
         const accessToken = sessionData.session?.access_token;
         if (!accessToken) throw new Error("Please sign in again.");
         const emailRes = await serverResetPassword({
-          data: { email: passwordModalUser.email, accessToken, supabaseUrl: url, supabaseKey: key },
+          data: {
+            email: passwordModalUser.email,
+            accessToken,
+            supabaseUrl: supabaseConfig.url,
+            supabaseKey: supabaseConfig.anonKey,
+          },
         });
         if (emailRes.error) throw new Error(emailRes.error);
         toast.success(`Direct reset unavailable; reset link emailed to ${passwordModalUser.email}`);

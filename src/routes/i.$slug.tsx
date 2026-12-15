@@ -2,7 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState, useEffect } from "react";
 import { createServerFn } from "@tanstack/react-start";
 import { createClient } from "@supabase/supabase-js";
-import { supabase } from "../lib/supabase";
+import { supabase, supabaseConfig } from "../lib/supabase";
 import { useAuth } from "../lib/auth-context";
 import { deploymentRequestRepository, invitationRepository } from "../lib/repositories";
 import {
@@ -20,30 +20,22 @@ import { toast } from "sonner";
 import { TemplateRenderer } from "../templates/TemplateRegistry";
 import { resolvePublishingStatus } from "../lib/publishing";
 import { getVerifiedActor } from "../lib/publishing-core";
+import { getSupabasePublicConfig } from "../lib/supabase-config";
 
 export const serverGetPublicInvitation = createServerFn({ method: "POST" })
   .validator((data: any) => data)
   .handler(async (ctx) => {
     const { slug, supabaseUrl, supabaseKey, accessToken } = ctx.data || (ctx as any);
-    const url = process.env["VITE_SUPABASE_URL"] || supabaseUrl;
-    const publicKey =
-      process.env["VITE_SUPABASE_ANON_KEY"] ||
-      supabaseKey ||
-      "";
-    const key =
-      process.env["SUPABASE_SERVICE_ROLE_KEY"] ||
-      publicKey;
+    const publicConfig = getSupabasePublicConfig(
+      process.env["SUPABASE_URL"] || process.env["VITE_SUPABASE_URL"] || supabaseUrl,
+      process.env["SUPABASE_ANON_KEY"] || process.env["VITE_SUPABASE_ANON_KEY"] || supabaseKey,
+      { production: process.env["NODE_ENV"] === "production" },
+    );
+    const key = process.env["SUPABASE_SERVICE_ROLE_KEY"] || publicConfig.anonKey;
 
-    if (!url || !key) {
-      return {
-        invitation: null,
-        deployment: null,
-        hostedDeployment: null,
-        error: "Missing Supabase configuration",
-      };
-    }
-
-    const client = createClient(url, key, { auth: { persistSession: false } });
+    const client = createClient(publicConfig.url, key, {
+      auth: { persistSession: false },
+    });
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(slug);
 
     const { data: inv, error: invErr } = await (
@@ -81,7 +73,11 @@ export const serverGetPublicInvitation = createServerFn({ method: "POST" })
     let mayView = false;
     if (accessToken) {
       try {
-        const actor = await getVerifiedActor({ accessToken, supabaseUrl: url, supabaseKey: publicKey });
+        const actor = await getVerifiedActor({
+          accessToken,
+          supabaseUrl: publicConfig.url,
+          supabaseKey: publicConfig.anonKey,
+        });
         mayView =
           actor.isAdmin ||
           inv.client_id === actor.authUser.id;
@@ -114,8 +110,12 @@ export const Route = createFileRoute("/i/$slug")({
     serverGetPublicInvitation({
       data: {
         slug: params.slug,
-        supabaseUrl: process.env["VITE_SUPABASE_URL"],
-        supabaseKey: process.env["VITE_SUPABASE_ANON_KEY"],
+        supabaseUrl:
+          process.env["SUPABASE_URL"] || process.env["VITE_SUPABASE_URL"] || supabaseConfig.url,
+        supabaseKey:
+          process.env["SUPABASE_ANON_KEY"] ||
+          process.env["VITE_SUPABASE_ANON_KEY"] ||
+          supabaseConfig.anonKey,
       },
     }),
   component: InvitationRenderer,
@@ -159,8 +159,7 @@ function InvitationRenderer() {
 
   const fetchInvitation = async () => {
     try {
-      const url = import.meta.env["VITE_SUPABASE_URL"];
-      const key = import.meta.env["VITE_SUPABASE_ANON_KEY"];
+      const { url, anonKey: key } = supabaseConfig;
 
       // 1. Try server function to fetch regardless of anonymous RLS policies
       try {
