@@ -194,7 +194,7 @@ function DeploymentsPage() {
         return;
       }
 
-      toast.success(`Deployed to Vercel for ${durationDays} days!`);
+      toast.success(`Invitation is live for ${durationDays} days!`);
 
       const liveUrl =
         res.publicUrl ||

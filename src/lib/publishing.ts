@@ -84,6 +84,56 @@ export function extractDeploymentError(rejectionReason?: string | null): string 
   return null;
 }
 
+export interface PublicDeploymentCandidate {
+  invitation_id?: string | null;
+  status?: string | null;
+  live_from?: string | null;
+  expires_at?: string | null;
+}
+
+export function isInvitationPubliclyAccessible(
+  invitation: { id?: string | null; status?: string | null } | null | undefined,
+  deployments:
+    | PublicDeploymentCandidate
+    | readonly PublicDeploymentCandidate[]
+    | null
+    | undefined,
+  now: Date = new Date(),
+): boolean {
+  if (
+    !invitation?.id ||
+    invitation.status?.trim().toUpperCase() !== "PUBLISHED"
+  ) {
+    return false;
+  }
+
+  const nowMs = now.getTime();
+  if (!Number.isFinite(nowMs)) return false;
+
+  const candidates: readonly PublicDeploymentCandidate[] = Array.isArray(deployments)
+    ? deployments
+    : deployments
+      ? [deployments]
+      : [];
+
+  return candidates.some((deployment) => {
+    if (
+      deployment.invitation_id !== invitation.id ||
+      deployment.status?.trim().toUpperCase() !== "LIVE" ||
+      !deployment.live_from
+    ) {
+      return false;
+    }
+
+    const liveFromMs = Date.parse(deployment.live_from);
+    if (!Number.isFinite(liveFromMs) || liveFromMs > nowMs) return false;
+    if (deployment.expires_at === null) return true;
+
+    const expiresAtMs = Date.parse(deployment.expires_at || "");
+    return Number.isFinite(expiresAtMs) && expiresAtMs > nowMs;
+  });
+}
+
 export function resolvePublishingStatus(
   invitation?: Partial<Invitation> | null,
   latestRequest?: Partial<DeploymentRequest> | null,
@@ -96,7 +146,13 @@ export function resolvePublishingStatus(
   const rawReason = latestRequest?.rejection_reason || null;
   const depError = extractDeploymentError(rawReason);
 
-  const now = Date.now();
+  const nowDate = new Date();
+  const now = nowDate.getTime();
+  const isPubliclyLive = isInvitationPubliclyAccessible(
+    invitation,
+    latestDeployment,
+    nowDate,
+  );
   const depBelongsToRequest =
     !latestRequest ||
     !latestDeployment ||
@@ -112,6 +168,34 @@ export function resolvePublishingStatus(
     ? latestDeployment?.expires_at || latestRequest?.expires_at || null
     : latestRequest?.expires_at || null;
   const isExpired = expiresAt ? new Date(expiresAt).getTime() <= now : false;
+
+  // Public availability depends on an active deployment, not request status.
+  if (isPubliclyLive) {
+    const rawDbUrl = latestDeployment?.public_url;
+    const publicUrl =
+      rawDbUrl && !isLocalOrigin(rawDbUrl)
+        ? rawDbUrl
+        : buildPublicInvitationUrl(invitation?.slug, origin);
+
+    return {
+      state: "PUBLISHED",
+      requestState: "COMPLETED",
+      label: "Published successfully",
+      description: "Your invitation is live and accessible to guests.",
+      publicUrl,
+      rejectionReason: null,
+      errorMessage: null,
+      canPublish: false,
+      canRetry: false,
+      isLive: true,
+      isExpired: false,
+      durationDays:
+        typeof latestDeployment?.duration_days === "number"
+          ? latestDeployment.duration_days
+          : null,
+      expiresAt: latestDeployment?.expires_at || null,
+    };
+  }
 
   // 1. Pending admin review (takes precedence over stale prior deployments)
   if (reqStatus === "PENDING") {
@@ -191,31 +275,6 @@ export function resolvePublishingStatus(
     };
   }
 
-  // 5. Live / Published state (only when deployment actually succeeded and isn't expired)
-  if (!isExpired && (reqStatus === "HOSTED" || effectiveDepStatus === "LIVE")) {
-    const rawDbUrl = depBelongsToRequest ? latestDeployment?.public_url : null;
-    const publicUrl =
-      rawDbUrl && !isLocalOrigin(rawDbUrl)
-        ? rawDbUrl
-        : buildPublicInvitationUrl(invitation?.slug, origin);
-
-    return {
-      state: "PUBLISHED",
-      requestState: "COMPLETED",
-      label: "Published successfully",
-      description: "Your invitation is live and accessible to guests.",
-      publicUrl,
-      rejectionReason: null,
-      errorMessage: null,
-      canPublish: false,
-      canRetry: false,
-      isLive: true,
-      isExpired: false,
-      durationDays,
-      expiresAt,
-    };
-  }
-
   // 6. Approved and awaiting deployment trigger (precedes invStatus === "READY")
   if (reqStatus === "APPROVED" && !isExpired) {
     return {
@@ -248,25 +307,6 @@ export function resolvePublishingStatus(
       canPublish: false,
       canRetry: false,
       isLive: false,
-      isExpired: false,
-      durationDays: null,
-      expiresAt: null,
-    };
-  }
-
-  // 7. Legacy published record without deployment_requests (still check expiry)
-  if (invStatus === "PUBLISHED" && !latestRequest && !latestDeployment) {
-    return {
-      state: "PUBLISHED",
-      requestState: "COMPLETED",
-      label: "Published successfully",
-      description: "Invitation is live.",
-      publicUrl: buildPublicInvitationUrl(invitation?.slug, origin),
-      rejectionReason: null,
-      errorMessage: null,
-      canPublish: false,
-      canRetry: false,
-      isLive: true,
       isExpired: false,
       durationDays: null,
       expiresAt: null,

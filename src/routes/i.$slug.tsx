@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { createServerFn } from "@tanstack/react-start";
 import { createClient } from "@supabase/supabase-js";
 import { supabase, supabaseConfig } from "../lib/supabase";
@@ -18,7 +18,10 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { TemplateRenderer } from "../templates/TemplateRegistry";
-import { resolvePublishingStatus } from "../lib/publishing";
+import {
+  isInvitationPubliclyAccessible,
+  resolvePublishingStatus,
+} from "../lib/publishing";
 import { getVerifiedActor } from "../lib/publishing-core";
 import { getSupabasePublicConfig } from "../lib/supabase-config";
 
@@ -49,11 +52,12 @@ export const serverGetPublicInvitation = createServerFn({ method: "POST" })
         invitation: null,
         deployment: null,
         hostedDeployment: null,
+        publicLiveDeployment: null,
         error: invErr?.message || "Invitation not found",
       };
     }
 
-    const [{ data: dep }, { data: hostedDep }] = await Promise.all([
+    const [{ data: dep }, { data: deployments }] = await Promise.all([
       client
         .from("deployment_requests")
         .select("*")
@@ -66,9 +70,13 @@ export const serverGetPublicInvitation = createServerFn({ method: "POST" })
         .select("*")
         .eq("invitation_id", inv.id)
         .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle(),
     ]);
+    const deploymentRows = deployments || [];
+    const hostedDep = deploymentRows[0] || null;
+    const publicLiveDeployment =
+      deploymentRows.find((deployment) =>
+        isInvitationPubliclyAccessible(inv, deployment),
+      ) || null;
 
     let mayView = false;
     if (accessToken) {
@@ -86,22 +94,21 @@ export const serverGetPublicInvitation = createServerFn({ method: "POST" })
       }
     }
 
-    if (!mayView) {
-      const summary = resolvePublishingStatus(inv, dep || null, hostedDep || null);
-      if (!summary.isLive) {
-        return {
-          invitation: null,
-          deployment: null,
-          hostedDeployment: null,
-          error: "Invitation is not currently published",
-        };
-      }
+    if (!mayView && !publicLiveDeployment) {
+      return {
+        invitation: null,
+        deployment: null,
+        hostedDeployment: null,
+        publicLiveDeployment: null,
+        error: "Invitation is not currently published",
+      };
     }
 
     return {
       invitation: inv,
       deployment: dep || null,
       hostedDeployment: hostedDep || null,
+      publicLiveDeployment,
     };
   });
 
@@ -145,19 +152,25 @@ export const Route = createFileRoute("/i/$slug")({
 
 function InvitationRenderer() {
   const { slug } = Route.useParams();
+  const loaderData = Route.useLoaderData();
   const { user } = useAuth();
-  const [invitation, setInvitation] = useState<any>(null);
+  const [invitation, setInvitation] = useState<any>(loaderData.invitation);
   const [error, setError] = useState<string | null>(null);
   const [isPublishing, setIsPublishing] = useState(false);
-  const [latestRequest, setLatestRequest] = useState<any>(null);
-  const [latestDeployment, setLatestDeployment] = useState<any>(null);
+  const [publicLiveDeployment, setPublicLiveDeployment] = useState<any>(
+    loaderData.publicLiveDeployment || null,
+  );
+  const [latestRequest, setLatestRequest] = useState<any>(loaderData.deployment || null);
+  const [latestDeployment, setLatestDeployment] = useState<any>(
+    loaderData.hostedDeployment || null,
+  );
 
   const isPreviewMode =
     typeof window !== "undefined" &&
     (window.location.search.includes("mode=preview") ||
       window.location.search.includes("mode=builder"));
 
-  const fetchInvitation = async () => {
+  const fetchInvitation = useCallback(async () => {
     try {
       const { url, anonKey: key } = supabaseConfig;
 
@@ -177,6 +190,7 @@ function InvitationRenderer() {
           setInvitation(res.invitation);
           setLatestRequest(res.deployment || null);
           setLatestDeployment(res.hostedDeployment || null);
+          setPublicLiveDeployment(res.publicLiveDeployment || null);
           return;
         }
       } catch (srvErr) {
@@ -188,11 +202,20 @@ function InvitationRenderer() {
       console.error("Fetch error:", err);
       setError("404");
     }
-  };
+  }, [slug]);
 
   useEffect(() => {
+    if (loaderData.invitation) {
+      setInvitation(loaderData.invitation);
+      setLatestRequest(loaderData.deployment || null);
+      setLatestDeployment(loaderData.hostedDeployment || null);
+      setPublicLiveDeployment(loaderData.publicLiveDeployment || null);
+      setError(null);
+      return;
+    }
+
     fetchInvitation();
-  }, [slug]);
+  }, [fetchInvitation, loaderData]);
 
   const handlePublish = async () => {
     if (!invitation || isPublishing) return;
@@ -261,9 +284,9 @@ function InvitationRenderer() {
   const publishingSummary = resolvePublishingStatus(
     invitation,
     latestRequest,
-    latestDeployment,
+    publicLiveDeployment || latestDeployment,
   );
-  const isPublished = publishingSummary.isLive;
+  const isPublished = isInvitationPubliclyAccessible(invitation, publicLiveDeployment);
 
   // Unauthenticated guests may ONLY view verified live/published invitations
   if (!isPublished && !isOwnerOrAdmin) {
@@ -300,7 +323,10 @@ function InvitationRenderer() {
   }
 
   return (
-    <div className="min-h-screen w-full relative">
+    <div
+      className="min-h-screen w-full relative"
+      data-candyinvito-invitation={invitation.slug}
+    >
       {/* Floating Preview & Publish Banner (when in preview mode or for owner/admin) */}
       {(isPreviewMode || isOwnerOrAdmin) && (
         <header className="sticky top-0 z-50 bg-[#201814]/95 text-[#FAF9F6] backdrop-blur-md px-6 py-3 border-b border-white/10 flex items-center justify-between shadow-lg font-sans">

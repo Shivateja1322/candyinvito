@@ -4,6 +4,7 @@ import {
   DEFAULT_PRODUCTION_ORIGIN,
   DEPLOYMENT_FAILED_PREFIX,
   buildPublicInvitationUrl,
+  isInvitationPubliclyAccessible,
   isLocalOrigin,
   resolvePublishingStatus,
 } from "./publishing";
@@ -26,7 +27,10 @@ export interface ActorContext {
 export interface PublishingCoreDeps {
   actor?: ActorContext | undefined;
   createAnonClientFn?: ((url: string, anonKey: string) => SupabaseClient) | undefined;
+  createClientFn?: typeof createClient | undefined;
   fetchFn?: typeof fetch | undefined;
+  sleepFn?: ((milliseconds: number) => Promise<void>) | undefined;
+  nowFn?: (() => Date) | undefined;
 }
 
 function resolveSupabaseConfig(input: ServerAuthInput) {
@@ -439,6 +443,8 @@ export async function approveAndDeployCore(
   deps?: PublishingCoreDeps,
 ) {
   const httpFetch = deps?.fetchFn || fetch;
+  const sleep = deps?.sleepFn || ((milliseconds: number) =>
+    new Promise((resolve) => setTimeout(resolve, milliseconds)));
 
   // 1. Strict admin verification on backend
   const actor = deps?.actor || (await getVerifiedActor(data));
@@ -706,23 +712,23 @@ export async function approveAndDeployCore(
           if (
             html &&
             html.length >= 50 &&
-            (
-              html.includes(inv.slug) ||
-              html.includes(inv.couple_names)
-            )
+            html.includes(`data-candyinvito-invitation="${inv.slug}"`)
           ) {
             routeVerified = true;
             break;
           }
-          lastRouteError = "Public route did not contain the invitation identity";
+          lastRouteError = "Public route did not render this invitation";
         } else {
-          lastRouteError = `HTTP ${routeRes.status}`;
+          lastRouteError =
+            routeRes.status === 404
+              ? "HTTP 404; confirm the deployed app serves the /i/:slug route at this public origin"
+              : `HTTP ${routeRes.status}`;
         }
       } catch (routeErr: any) {
         lastRouteError = routeErr?.message || "Route request failed";
       }
       if (attempt < 5) {
-        await new Promise((resolve) => setTimeout(resolve, 5000));
+        await sleep(5000);
       }
     }
 
@@ -1072,6 +1078,7 @@ export async function submitRsvpCore(
     guestsCount?: number;
     message?: string;
   },
+  deps?: PublishingCoreDeps,
 ) {
   const { url, anonKey } = resolveSupabaseConfig(data);
   const invitationId = String(data.invitationId || "").trim();
@@ -1087,8 +1094,8 @@ export async function submitRsvpCore(
     throw new Error("Invitation ID and guest name are required.");
   }
 
-  const serviceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"];
-  const dbClient = createClient(url, serviceKey || anonKey, {
+  const createDbClient = deps?.createClientFn || createClient;
+  const dbClient = createDbClient(url, anonKey, {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
@@ -1096,34 +1103,37 @@ export async function submitRsvpCore(
     },
   });
 
-  const { data: inv } = await dbClient
+  const { data: inv, error: invitationError } = await dbClient
     .from("invitations")
     .select("id, status")
     .eq("id", invitationId)
     .maybeSingle();
 
+  if (invitationError) {
+    throw new Error(`Failed to verify invitation: ${invitationError.message}`);
+  }
+
   if (!inv) {
     throw new Error("Invitation not found.");
   }
 
-  const { data: reqRow } = await dbClient
-    .from("deployment_requests")
-    .select("status, expires_at")
-    .eq("invitation_id", invitationId)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  const { data: depRow } = await dbClient
+  const { data: deployments, error: deploymentsError } = await dbClient
     .from("deployments")
-    .select("status, expires_at")
+    .select("invitation_id, status, live_from, expires_at")
     .eq("invitation_id", invitationId)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+    .eq("status", "LIVE");
 
-  const summary = resolvePublishingStatus(inv, reqRow, depRow);
-  if (!summary.isLive) {
+  if (deploymentsError) {
+    throw new Error(`Failed to verify invitation deployment: ${deploymentsError.message}`);
+  }
+
+  if (
+    !isInvitationPubliclyAccessible(
+      inv,
+      deployments || [],
+      deps?.nowFn ? deps.nowFn() : new Date(),
+    )
+  ) {
     throw new Error("This invitation is not currently accepting guest RSVPs.");
   }
 

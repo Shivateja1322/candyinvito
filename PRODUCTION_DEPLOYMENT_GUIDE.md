@@ -10,12 +10,14 @@ Do not report the application as production-ready until all live checks in this 
 
 ### Before applying
 
-Create a Supabase database backup or snapshot. The migration is idempotent and does not drop tables or delete records.
+Create a Supabase database backup or snapshot. The migrations are idempotent and do not drop tables or delete records.
 
 The migration changes:
 
 - Optional RSVP and notification columns.
 - Public live-invitation RLS.
+- Strict anonymous and authenticated invitation read visibility.
+- Public policies require `PUBLISHED` status and the live-check helper requires an actual started, unexpired `LIVE` deployment.
 - `public.is_admin()`.
 - Deployment, RSVP, and notification policies.
 - Owner deletion access for deployment requests.
@@ -27,14 +29,16 @@ It does not disable RLS.
 
 1. Open the Supabase project `ushrpnifluurtqkpcysx`.
 2. Open `SQL Editor`.
-3. Open [20261214000001_repair_publishing_workflow.sql](supabase/migrations/20261214000001_repair_publishing_workflow.sql).
-4. Paste the complete file contents into a new SQL query.
-5. Run it once.
-6. If the SQL editor reports an already-existing constraint or policy name, re-run only after reviewing the conflict; the migration is written to replace named policies and constraints.
+3. Run [20261214000001_repair_publishing_workflow.sql](supabase/migrations/20261214000001_repair_publishing_workflow.sql).
+4. Then run [20261215000001_enforce_invitation_visibility.sql](supabase/migrations/20261215000001_enforce_invitation_visibility.sql).
+5. Then run [20261216000001_harden_invitation_live_check.sql](supabase/migrations/20261216000001_harden_invitation_live_check.sql).
+6. If the SQL editor reports an existing policy or function definition, review it before proceeding; do not rewrite previously applied migrations.
+
+The production visibility migration (`20261215000001`) was reported as applied. For that existing production database, apply only the new forward migration (`20261216000001`); do not rerun the earlier migrations.
 
 ### Required SQL
 
-The complete deployment SQL is [20261214000001_repair_publishing_workflow.sql](supabase/migrations/20261214000001_repair_publishing_workflow.sql).
+For a new database, run [20261214000001_repair_publishing_workflow.sql](supabase/migrations/20261214000001_repair_publishing_workflow.sql), [20261215000001_enforce_invitation_visibility.sql](supabase/migrations/20261215000001_enforce_invitation_visibility.sql), and [20261216000001_harden_invitation_live_check.sql](supabase/migrations/20261216000001_harden_invitation_live_check.sql), in that order. On the existing production database, run only the new forward migration.
 
 Before running the migration, explicitly assign real administrator accounts. Replace the placeholder email:
 
@@ -73,11 +77,31 @@ FROM pg_policies
 WHERE schemaname = 'public'
   AND tablename = 'deployment_requests';
 
+SELECT relrowsecurity
+FROM pg_class
+WHERE oid = 'public.invitations'::regclass;
+
+SELECT policyname, permissive, roles, cmd, qual
+FROM pg_policies
+WHERE schemaname = 'public'
+  AND tablename = 'invitations';
+
 SELECT pg_get_functiondef(p.oid)
 FROM pg_proc p
 JOIN pg_namespace n ON n.oid = p.pronamespace
 WHERE n.nspname = 'public'
   AND p.proname = 'is_admin';
+
+SELECT pg_get_functiondef(
+  'public.is_invitation_published_and_live(uuid)'::regprocedure
+);
+
+SELECT grantee, privilege_type
+FROM information_schema.routine_privileges
+WHERE specific_schema = 'public'
+  AND routine_name = 'is_invitation_published_and_live'
+  AND grantee IN ('anon', 'authenticated', 'service_role')
+ORDER BY grantee;
 ```
 
 Expected:
@@ -86,6 +110,9 @@ Expected:
 - RSVP columns exist.
 - `notifications.link` exists.
 - Owner and admin deployment-request policies exist.
+- RLS is enabled on `public.invitations`; anonymous reads are limited to live published invitations, and authenticated reads are limited to owners, admins, or live published invitations.
+- Public invitation and RSVP policies require `PUBLISHED` status plus `public.is_invitation_published_and_live(uuid)`, which checks for an actual `LIVE` deployment whose `live_from` has started and whose expiry is null or in the future.
+- `anon`, `authenticated`, and `service_role` have `EXECUTE` on the live-check function.
 - `public.is_admin()` checks only `public.users.role = 'ADMIN'`.
 
 ## 2. Cloudflare Workers configuration
@@ -308,7 +335,8 @@ Unhost test:
 
 The following cannot be marked complete from this local workspace:
 
-- Supabase migration not applied live.
+- The invitation visibility migration (`20261215000001_enforce_invitation_visibility.sql`) has been applied to production, as confirmed by the project owner. Its live catalog state has not been independently queried from this workspace.
+- The forward hardening migration (`20261216000001_harden_invitation_live_check.sql`) has not been applied to production.
 - Supabase service-role key not available locally.
 - Cloudflare account linkage, production domain, and live deployment are not verified locally.
 - `SUPABASE_SERVICE_ROLE_KEY` and production environment settings are not available locally.
@@ -316,7 +344,7 @@ The following cannot be marked complete from this local workspace:
 
 Required before final production verification:
 
-1. Apply the migration.
+1. Apply the forward hardening migration, then verify its function definition and grants with read-only Supabase catalog queries.
 2. Set `SUPABASE_SERVICE_ROLE_KEY` as a Cloudflare Worker secret.
 3. Connect/confirm the Cloudflare Worker project and configure its production domain.
 4. Set public build variables and the runtime `PUBLIC_SITE_URL`.
