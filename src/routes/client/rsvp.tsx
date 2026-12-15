@@ -28,7 +28,7 @@ function ClientRsvpComponent() {
         const invs = await invitationRepository.listByClient(user.id);
         setInvitations(invs);
         if (invs.length > 0) {
-          setSelectedInvId(invs[0].id);
+          setSelectedInvId(invs[0]?.id || "");
         }
       } catch (err) {
         toast.error("Failed to load invitations");

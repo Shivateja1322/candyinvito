@@ -32,11 +32,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const normalizedEmail = email.toLowerCase().trim();
 
       let role: Role = "CLIENT";
-      if (
-        fetchedRole === "ADMIN" ||
-        normalizedEmail === "admin@candyinvito.com" ||
-        normalizedEmail === "shivatejabogadameedi@gmail.com"
-      ) {
+      if (fetchedRole === "ADMIN") {
         role = "ADMIN";
       }
 
@@ -62,17 +58,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       // Fallback if table doesn't exist yet or RLS blocks
-      const normalizedEmail = email.toLowerCase();
-      const role: Role =
-        normalizedEmail === "admin@candyinvito.com" ||
-        normalizedEmail === "shivatejabogadameedi@gmail.com"
-          ? "ADMIN"
-          : "CLIENT";
+      const role: Role = "CLIENT";
       return {
         id: userId,
         email,
         role,
-        name: role === "ADMIN" ? "Platform Admin" : "CandyInvito Client",
+        name: "CandyInvito Client",
         avatarInitials: email.slice(0, 2).toUpperCase(),
       };
     }

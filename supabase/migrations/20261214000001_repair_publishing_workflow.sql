@@ -59,15 +59,7 @@ CREATE POLICY "Public can read active published invitations"
     AND public.is_invitation_published_and_live(id)
   );
 
--- 2b. Harden public.is_admin() and ensure seeded admin profiles carry role = 'ADMIN'
-UPDATE public.users
-SET role = 'ADMIN'
-WHERE LOWER(COALESCE(email, '')) IN (
-  'admin@candyinvito.com',
-  'shivatejabogadameedi@gmail.com'
-)
-AND COALESCE(role, '') <> 'ADMIN';
-
+-- 2b. Harden public.is_admin(). Admins must be explicitly assigned role = 'ADMIN'.
 CREATE OR REPLACE FUNCTION public.is_admin()
 RETURNS BOOLEAN
 LANGUAGE sql
@@ -78,19 +70,13 @@ AS $$
     SELECT 1
     FROM public.users u
     WHERE u.id = auth.uid()
-      AND (
-        UPPER(COALESCE(u.role, '')) = 'ADMIN'
-        OR LOWER(COALESCE(u.email, '')) IN (
-          'admin@candyinvito.com',
-          'shivatejabogadameedi@gmail.com'
-        )
-      )
+      AND UPPER(COALESCE(u.role, '')) = 'ADMIN'
   )
-  OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) IN (
-    'admin@candyinvito.com',
-    'shivatejabogadameedi@gmail.com'
-  );
+  ;
 $$;
+
+REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated;
 
 -- 3. Align public.deployments RLS with admin deployment execution + public verification
 ALTER TABLE public.deployments ENABLE ROW LEVEL SECURITY;
@@ -161,6 +147,48 @@ CREATE POLICY "Public can insert RSVPs to published invitations"
     )
   );
 
+-- 4b. Owner/admin deployment request policies
+DROP POLICY IF EXISTS "Clients can read own deployment requests" ON public.deployment_requests;
+CREATE POLICY "Clients can read own deployment requests"
+  ON public.deployment_requests
+  FOR SELECT
+  TO authenticated
+  USING (
+    requested_by = auth.uid()
+    OR EXISTS (
+      SELECT 1
+      FROM public.invitations i
+      WHERE i.id = deployment_requests.invitation_id
+        AND i.client_id = auth.uid()
+    )
+  );
+
+DROP POLICY IF EXISTS "Clients can insert own deployment requests" ON public.deployment_requests;
+CREATE POLICY "Clients can insert own deployment requests"
+  ON public.deployment_requests
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    status = 'PENDING'
+    AND (
+      requested_by = auth.uid()
+      OR EXISTS (
+        SELECT 1
+        FROM public.invitations i
+        WHERE i.id = deployment_requests.invitation_id
+          AND i.client_id = auth.uid()
+      )
+    )
+  );
+
+DROP POLICY IF EXISTS "Admins full access deployment_requests" ON public.deployment_requests;
+CREATE POLICY "Admins full access deployment_requests"
+  ON public.deployment_requests
+  FOR ALL
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
 -- 5. Allow administrators to insert client status notifications (approved/hosted/rejected)
 DROP POLICY IF EXISTS "Admins can insert notifications" ON public.notifications;
 CREATE POLICY "Admins can insert notifications"
@@ -168,3 +196,43 @@ CREATE POLICY "Admins can insert notifications"
   FOR INSERT
   TO authenticated
   WITH CHECK (public.is_admin() OR auth.uid() = user_id);
+
+-- 6. Allow owners to delete their own deployment requests
+ALTER TABLE public.deployment_requests ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Owners can delete own deployment requests" ON public.deployment_requests;
+CREATE POLICY "Owners can delete own deployment requests"
+  ON public.deployment_requests
+  FOR DELETE
+  TO authenticated
+  USING (
+    requested_by = auth.uid()
+    OR EXISTS (
+      SELECT 1
+      FROM public.invitations i
+      WHERE i.id = deployment_requests.invitation_id
+        AND i.client_id = auth.uid()
+    )
+  );
+
+-- 7. Keep RSVP statuses and optional columns aligned across all clients
+ALTER TABLE public.rsvps ALTER COLUMN email DROP NOT NULL;
+
+DO $$
+DECLARE
+  constraint_name TEXT;
+BEGIN
+  FOR constraint_name IN
+    SELECT c.conname
+    FROM pg_constraint c
+    WHERE c.conrelid = 'public.rsvps'::regclass
+      AND c.contype = 'c'
+      AND pg_get_constraintdef(c.oid) ILIKE '%status%'
+  LOOP
+    EXECUTE format('ALTER TABLE public.rsvps DROP CONSTRAINT %I', constraint_name);
+  END LOOP;
+END $$;
+
+ALTER TABLE public.rsvps
+  ADD CONSTRAINT rsvps_status_check
+  CHECK (status IN ('ATTENDING', 'NOT_ATTENDING', 'DECLINED', 'PENDING'));

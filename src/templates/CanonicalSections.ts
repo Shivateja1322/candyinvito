@@ -15,6 +15,7 @@ export type ThemeSection = {
   arrayPath?: string;
   enablePath?: string; // Path to the boolean enabled flag
   controls: TemplateControl[];
+  defaultItem?: Record<string, unknown>;
 };
 
 export type ThemeSchema = {

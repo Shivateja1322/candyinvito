@@ -138,7 +138,7 @@ function ClientDeploymentsPage() {
           "Publish request sent for admin approval! A guest link will appear once approved and deployed.",
         );
       }
-      fetchData();
+      await fetchData();
     } catch (err: any) {
       toast.error(err.message || "Failed to submit publish request");
     } finally {
@@ -587,7 +587,7 @@ function ClientDeploymentsPage() {
 
                 <div className="flex items-center justify-between pt-3 border-t border-black/5">
                   <Link
-                    to={`/client/builder/${inv.slug}`}
+                    to={`/client/builder/${inv.slug}` as any}
                     className="text-xs text-[#201814] hover:text-[#DCA963] font-bold uppercase tracking-wider"
                   >
                     Edit Design

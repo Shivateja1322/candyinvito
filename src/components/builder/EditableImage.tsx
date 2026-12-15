@@ -107,6 +107,7 @@ export const EditableImage: React.FC<EditableImageProps> = ({
         window.removeEventListener("pointercancel", handlePointerUp);
       };
     }
+    return undefined;
   }, [isDragging, handlePointerMove, handlePointerUp]);
 
   if (!isBuilderMode) {

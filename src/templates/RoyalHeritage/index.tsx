@@ -279,7 +279,7 @@ export default function RoyalHeritage({ data, invitationId }: RoyalHeritageProps
 
             <div className="max-w-5xl mx-auto mt-16 grid md:grid-cols-2 gap-12">
               {venue?.enabled && (
-                <Reveal animation="fade-right">
+                <Reveal                 animation="fade-up">
                   <div className="gold-frame bg-white h-full p-8 flex flex-col text-center">
                     <EditableImage path="venue.image_url" defaultSrc="https://images.unsplash.com/photo-1519741497674-611481863552?q=80&w=2070&auto=format&fit=crop" className="w-full aspect-video object-contain mb-8" />
                     <EditableText path="venue.name" defaultText="Taj Falaknuma Palace" as="h3" className="font-serif text-3xl text-[#6B151E] mb-4" />
@@ -291,7 +291,7 @@ export default function RoyalHeritage({ data, invitationId }: RoyalHeritageProps
                 </Reveal>
               )}
               {contact?.enabled && (
-                <Reveal animation="fade-left">
+                <Reveal                 animation="fade-down">
                   <div className="gold-frame bg-[#6B151E] h-full p-8 flex flex-col text-center text-[#FDFBF7] justify-center items-center gap-6">
                     <Typography variant="decorative" className="text-[#D4AF37] text-4xl mb-4">Contact Us</Typography>
                     <div className="font-sans text-sm tracking-widest uppercase flex flex-col gap-4">

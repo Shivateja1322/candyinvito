@@ -96,19 +96,6 @@ export const clientRepository = {
   },
 };
 
-const getLocalInvites = () => {
-  try {
-    return JSON.parse(localStorage.getItem('local_invitations') || '{}');
-  } catch (e) {
-    return {};
-  }
-};
-const setLocalInvites = (invs: any) => {
-  try {
-    localStorage.setItem('local_invitations', JSON.stringify(invs));
-  } catch (e) {}
-};
-
 /**
  * Normalizes a raw DB row (snake_case) to the Invitation interface (which
  * historically used camelCase). Preserves the original snake_case fields too,
@@ -155,7 +142,8 @@ export function generateSlugFromNames(names?: string): string {
     .replace(/\s+/g, "-")
     .replace(/-+/g, "-");
   
-  return clean ? `${clean}-${crypto.randomUUID().split("-")[0].substring(0, 4)}` : `wedding-${crypto.randomUUID().split("-")[0]}`;
+  const randomFragment = crypto.randomUUID().split("-")[0] || "draft";
+  return clean ? `${clean}-${randomFragment.substring(0, 4)}` : `wedding-${randomFragment}`;
 }
 
 const VALID_INVITATION_STATUSES = new Set(["Draft", "Ready", "Published", "Archived"]);
@@ -163,35 +151,35 @@ const VALID_INVITATION_STATUSES = new Set(["Draft", "Ready", "Published", "Archi
 function sanitizeInvitationDbPatch(patch: Record<string, any>): Record<string, any> {
   const dbPatch: Record<string, any> = {};
 
-  if (patch.couple_names !== undefined) {
-    dbPatch.couple_names = patch.couple_names;
-  } else if (patch.title !== undefined) {
-    dbPatch.couple_names = patch.title;
+  if (patch["couple_names"] !== undefined) {
+    dbPatch["couple_names"] = patch["couple_names"];
+  } else if (patch["title"] !== undefined) {
+    dbPatch["couple_names"] = patch["title"];
   }
 
-  if (patch.template_id !== undefined) {
-    dbPatch.template_id = patch.template_id;
-  } else if (patch.templateId !== undefined) {
-    dbPatch.template_id = patch.templateId;
+  if (patch["template_id"] !== undefined) {
+    dbPatch["template_id"] = patch["template_id"];
+  } else if (patch["templateId"] !== undefined) {
+    dbPatch["template_id"] = patch["templateId"];
   }
 
-  if (patch.slug !== undefined) {
-    dbPatch.slug = patch.slug;
+  if (patch["slug"] !== undefined) {
+    dbPatch["slug"] = patch["slug"];
   }
 
-  if (patch.content !== undefined) {
-    dbPatch.content = patch.content;
+  if (patch["content"] !== undefined) {
+    dbPatch["content"] = patch["content"];
   }
 
-  if (patch.status !== undefined) {
-    const rawStatus = String(patch.status).trim();
+  if (patch["status"] !== undefined) {
+    const rawStatus = String(patch["status"]).trim();
     const matchedStatus = Array.from(VALID_INVITATION_STATUSES).find(
       (s) => s.toLowerCase() === rawStatus.toLowerCase(),
     );
-    dbPatch.status = matchedStatus || "Draft";
+    dbPatch["status"] = matchedStatus || "Draft";
   }
 
-  dbPatch.updated_at = new Date().toISOString();
+  dbPatch["updated_at"] = new Date().toISOString();
   return dbPatch;
 }
 
@@ -222,69 +210,41 @@ function formatSupabaseError(error: any, fallback: string): Error {
   return new Error(msg);
 }
 
-function updateLocalInvitationCache(invitationId: string, updatedRecord: Record<string, any>) {
-  const local = getLocalInvites();
-  const existingKey = Object.keys(local).find(
-    (k) => local[k]?.id === invitationId || k === updatedRecord.slug,
-  );
-  const targetSlug = updatedRecord.slug || existingKey;
-  if (existingKey && existingKey !== targetSlug) {
-    delete local[existingKey];
-  }
-  if (targetSlug) {
-    local[targetSlug] = {
-      ...(existingKey ? local[existingKey] : {}),
-      ...updatedRecord,
-    };
-    setLocalInvites(local);
-  }
-}
-
 export const invitationRepository = {
   list: async (): Promise<Invitation[]> => {
-    try {
-      const { data, error } = await supabase.from("invitations").select("*").order("created_at", { ascending: false });
-      if (!error && data) return data.map(normalizeInvitation);
-    } catch (e) {}
-    return Object.values(getLocalInvites()).map(normalizeInvitation);
+    const { data, error } = await supabase
+      .from("invitations")
+      .select("*")
+      .order("created_at", { ascending: false });
+    if (error) throw formatSupabaseError(error, "Failed to load invitations.");
+    return (data || []).map(normalizeInvitation);
   },
   listByClient: async (clientId: string): Promise<Invitation[]> => {
-    let dbInvites: any[] = [];
-    try {
-      const { data, error } = await supabase
-        .from("invitations")
-        .select("*")
-        .eq("client_id", clientId)
-        .order("created_at", { ascending: false });
-      if (!error && data) dbInvites = data;
-    } catch (e) {}
-
-    const dbIds = new Set(dbInvites.map((i) => i.id));
-    const localOnly = Object.values(getLocalInvites()).filter(
-      (i: any) => i.client_id === clientId && !dbIds.has(i.id),
-    );
-    return [...dbInvites, ...localOnly].map(normalizeInvitation);
+    const { data, error } = await supabase
+      .from("invitations")
+      .select("*")
+      .eq("client_id", clientId)
+      .order("created_at", { ascending: false });
+    if (error) throw formatSupabaseError(error, "Failed to load client invitations.");
+    return (data || []).map(normalizeInvitation);
   },
   get: async (id: string): Promise<Invitation | null> => {
-    try {
-      const { data, error } = await supabase.from("invitations").select("*").eq("id", id).maybeSingle();
-      if (!error && data) return normalizeInvitation(data);
-    } catch (e) {}
-
-    const local = getLocalInvites();
-    const match = Object.values(local).find((i: any) => i.id === id);
-    return match ? normalizeInvitation(match) : null;
+    const { data, error } = await supabase
+      .from("invitations")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+    if (error) throw formatSupabaseError(error, "Failed to load invitation.");
+    return data ? normalizeInvitation(data) : null;
   },
   getBySlug: async (slug: string): Promise<Invitation | null> => {
-    try {
-      const { data, error } = await supabase.from("invitations").select("*").eq("slug", slug).maybeSingle();
-      if (!error && data) return normalizeInvitation(data);
-    } catch (e) {}
-
-    const local = getLocalInvites();
-    if (local[slug]) return normalizeInvitation(local[slug]);
-    const bySlugField = Object.values(local).find((i: any) => i.slug === slug);
-    return bySlugField ? normalizeInvitation(bySlugField) : null;
+    const { data, error } = await supabase
+      .from("invitations")
+      .select("*")
+      .eq("slug", slug)
+      .maybeSingle();
+    if (error) throw formatSupabaseError(error, "Failed to load invitation.");
+    return data ? normalizeInvitation(data) : null;
   },
   create: async (userId: string, title: string = "New Couple", templateId: string): Promise<Invitation> => {
     const slug = generateSlugFromNames(title);
@@ -308,33 +268,19 @@ export const invitationRepository = {
 
       if (!error && data) {
         const normalized = normalizeInvitation(data);
-        updateLocalInvitationCache(generatedId, normalized);
         return normalized;
       }
 
       if (error) {
         console.error("Supabase insert invitation error:", error);
-        // Only fall back to localStorage for offline/network issues; surface real DB errors
-        if (error.code && error.code !== "FETCH_ERROR") {
-          throw formatSupabaseError(error, "Failed to create invitation in database.");
-        }
+        throw formatSupabaseError(error, "Failed to create invitation in database.");
       }
     } catch (e: any) {
-      if (e?.message && !e.message.includes("Failed to fetch") && !e.message.includes("NetworkError")) {
-        throw e;
-      }
-      console.warn("Supabase insert invitation network fallback:", e);
+      throw e instanceof Error
+        ? e
+        : new Error("Failed to create invitation in database.");
     }
-
-    const fallbackPayload = {
-      ...dbInsertPayload,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
-    const local = getLocalInvites();
-    local[slug] = fallbackPayload;
-    setLocalInvites(local);
-    return normalizeInvitation(fallbackPayload);
+    throw new Error("Failed to create invitation in database.");
   },
   ensureInDatabase: async (
     invitationIdOrRecord: string | Partial<Invitation>,
@@ -357,13 +303,11 @@ export const invitationRepository = {
       return normalizeInvitation(existing);
     }
 
-    // 2. Otherwise retrieve from passed record or localStorage and insert into Supabase
-    const local = getLocalInvites();
-    const localMatch: any = Object.values(local).find((i: any) => i.id === invId);
+    // 2. Sync an explicitly passed unsaved record, but never a hidden localStorage-only draft
     const source: any =
       typeof invitationIdOrRecord === "object"
-        ? { ...(localMatch || {}), ...invitationIdOrRecord }
-        : localMatch;
+        ? invitationIdOrRecord
+        : null;
 
     if (!source) {
       throw new Error("Invitation not found in database or local studio.");
@@ -395,7 +339,6 @@ export const invitationRepository = {
     }
 
     const normalized = normalizeInvitation(inserted);
-    updateLocalInvitationCache(invId, normalized);
     return normalized;
   },
   update: async (invitationId: string, patch: Partial<Invitation>): Promise<Invitation> => {
@@ -415,48 +358,30 @@ export const invitationRepository = {
 
     if (data) {
       const normalized = normalizeInvitation(data);
-      updateLocalInvitationCache(invitationId, normalized);
       return normalized;
-    }
-
-    // Row does not exist in DB yet — check if it's a local-only draft and sync it!
-    const local = getLocalInvites();
-    const oldSlug = Object.keys(local).find((k) => local[k]?.id === invitationId);
-    if (oldSlug) {
-      const merged = { ...local[oldSlug], ...updateData };
-      const synced = await invitationRepository.ensureInDatabase(merged);
-      if (oldSlug !== synced.slug) {
-        const refreshedLocal = getLocalInvites();
-        delete refreshedLocal[oldSlug];
-        refreshedLocal[synced.slug] = synced;
-        setLocalInvites(refreshedLocal);
-      }
-      return synced;
     }
 
     throw new Error("Invitation not found.");
   },
   remove: async (invitationId: string): Promise<boolean> => {
-    try {
-      // 1. Delete dependent deployment requests
-      await supabase.from("deployment_requests").delete().eq("invitation_id", invitationId);
-      // 2. Delete dependent rsvps
-      await supabase.from("rsvps").delete().eq("invitation_id", invitationId);
-      // 3. Delete the invitation itself
-      const { error } = await supabase.from("invitations").delete().eq("id", invitationId);
-      if (error) {
-        console.error("Failed to delete invitation from Supabase:", error);
-      }
-    } catch (e) {
-      console.error("Error in invitation remove:", e);
-    }
+    const { error: reqError } = await supabase
+      .from("deployment_requests")
+      .delete()
+      .eq("invitation_id", invitationId);
+    if (reqError) throw formatSupabaseError(reqError, "Failed to delete deployment requests.");
 
-    const local = getLocalInvites();
-    const slug = Object.keys(local).find((k) => local[k].id === invitationId);
-    if (slug) {
-      delete local[slug];
-      setLocalInvites(local);
-    }
+    const { error: rsvpError } = await supabase
+      .from("rsvps")
+      .delete()
+      .eq("invitation_id", invitationId);
+    if (rsvpError) throw formatSupabaseError(rsvpError, "Failed to delete RSVPs.");
+
+    const { error } = await supabase
+      .from("invitations")
+      .delete()
+      .eq("id", invitationId);
+    if (error) throw formatSupabaseError(error, "Failed to delete invitation.");
+
     return true;
   },
 };
@@ -469,9 +394,9 @@ async function getCanonicalTemplates(): Promise<Template[]> {
     slug: theme.id,
     name: theme.name,
     tagline: theme.description,
-    style: theme.styleCategory,
-    sections: theme.sections.map((s) => s.id),
-    previewImage: theme.thumbnail,
+    style: theme.styleCategory as Template["style"],
+    sections: theme.sections.map((s) => s.id) as Template["sections"],
+    ...(theme.thumbnail ? { previewImage: theme.thumbnail } : {}),
     popularity: 100,
     isPremium: false,
   }));
@@ -571,7 +496,9 @@ export const rsvpRepository = {
       input.attending === true ||
       input.status === "ATTENDING" ||
       input.status === "YES";
-    const status: "ATTENDING" | "DECLINED" = isAttending ? "ATTENDING" : "DECLINED";
+    const status: "ATTENDING" | "NOT_ATTENDING" = isAttending
+      ? "ATTENDING"
+      : "NOT_ATTENDING";
     const guestsCount =
       input.guests_count !== undefined
         ? Number(input.guests_count)
@@ -748,13 +675,34 @@ export const hostedDeploymentRepository = {
 
 export const deploymentRequestRepository = {
   list: async (userId?: string) => {
+    if (userId) {
+      const { data: ownedInvitations, error: ownedError } = await supabase
+        .from("invitations")
+        .select("id")
+        .eq("client_id", userId);
+      if (ownedError) {
+        throw formatSupabaseError(ownedError, "Failed to load owned invitations.");
+      }
+      const invitationIds = (ownedInvitations || []).map((inv: any) => inv.id);
+      let query = supabase
+        .from("deployment_requests")
+        .select("*")
+        .order("created_at", { ascending: false });
+      if (invitationIds.length > 0) {
+        query = query.or(`requested_by.eq.${userId},invitation_id.in.(${invitationIds.join(",")})`);
+      } else {
+        query = query.eq("requested_by", userId);
+      }
+      const { data, error } = await query;
+      if (error) {
+        throw formatSupabaseError(error, "Failed to load deployment requests.");
+      }
+      return (data || []) as DeploymentRequest[];
+    }
     let query = supabase
       .from("deployment_requests")
       .select("*")
       .order("created_at", { ascending: false });
-    if (userId) {
-      query = query.eq("requested_by", userId);
-    }
     const { data, error } = await query;
     if (error) {
       console.error("deployment_requests error", error);
@@ -791,7 +739,6 @@ export const deploymentRequestRepository = {
               slug: savedInv.slug,
               couple_names: savedInv.couple_names,
               template_id: savedInv.template_id,
-              content: savedInv.content,
             }
           : invitationRecord,
         accessToken: serverArgs.accessToken,

@@ -243,7 +243,7 @@ function DeploymentsPage() {
           ? "Hosted deployment deleted and live link taken down."
           : "Deployment request deleted.",
       );
-      fetchRequests();
+      await fetchRequests();
     } catch (err: any) {
       toast.error(err.message || "Failed to delete deployment request.");
     }
@@ -260,7 +260,7 @@ function DeploymentsPage() {
       toast.success("Request rejected and returned to client for edits.");
       setRejectId(null);
       setRejectReason("");
-      fetchRequests();
+      await fetchRequests();
     } catch (err: any) {
       toast.error(err.message || "Failed to reject request.");
     }
@@ -593,13 +593,7 @@ function DeploymentsPage() {
                           {(summary.state === "APPROVED" || isFailed) &&
                             hostId !== req.id && (
                               <button
-                                onClick={() =>
-                                  handleApproveAndDeploy(
-                                    req.id,
-                                    req.invitation_id,
-                                    req,
-                                  )
-                                }
+                                onClick={() => setHostId(req.id)}
                                 disabled={isHosting}
                                 className={`px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider text-white rounded-xl transition-colors shadow-xs flex items-center gap-1.5 disabled:opacity-50 ${
                                   isFailed

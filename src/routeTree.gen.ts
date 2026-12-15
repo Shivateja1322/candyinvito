@@ -17,7 +17,6 @@ import { Route as ContactRouteImport } from './routes/contact'
 import { Route as FeaturesRouteImport } from './routes/features'
 import { Route as HowItWorksRouteImport } from './routes/how-it-works'
 import { Route as LoginRouteImport } from './routes/login'
-import { Route as SetupRouteImport } from './routes/setup'
 import { Route as TemplatesRouteImport } from './routes/templates'
 import { Route as AdminIndexRouteImport } from './routes/admin/index'
 import { Route as AdminAnalyticsRouteImport } from './routes/admin/analytics'
@@ -71,11 +70,6 @@ const HowItWorksRoute = HowItWorksRouteImport.update({
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const SetupRoute = SetupRouteImport.update({
-  id: '/setup',
-  path: '/setup',
   getParentRoute: () => rootRouteImport,
 } as any)
 const TemplatesRoute = TemplatesRouteImport.update({
@@ -158,7 +152,6 @@ export interface FileRoutesByFullPath {
   '/features': typeof FeaturesRoute
   '/how-it-works': typeof HowItWorksRoute
   '/login': typeof LoginRoute
-  '/setup': typeof SetupRoute
   '/templates': typeof TemplatesRouteWithChildren
   '/admin/analytics': typeof AdminAnalyticsRoute
   '/admin/deployments': typeof AdminDeploymentsRoute
@@ -181,7 +174,6 @@ export interface FileRoutesByTo {
   '/features': typeof FeaturesRoute
   '/how-it-works': typeof HowItWorksRoute
   '/login': typeof LoginRoute
-  '/setup': typeof SetupRoute
   '/templates': typeof TemplatesRouteWithChildren
   '/admin/analytics': typeof AdminAnalyticsRoute
   '/admin/deployments': typeof AdminDeploymentsRoute
@@ -207,7 +199,6 @@ export interface FileRoutesById {
   '/features': typeof FeaturesRoute
   '/how-it-works': typeof HowItWorksRoute
   '/login': typeof LoginRoute
-  '/setup': typeof SetupRoute
   '/templates': typeof TemplatesRouteWithChildren
   '/admin/analytics': typeof AdminAnalyticsRoute
   '/admin/deployments': typeof AdminDeploymentsRoute
@@ -234,7 +225,6 @@ export interface FileRouteTypes {
     | '/features'
     | '/how-it-works'
     | '/login'
-    | '/setup'
     | '/templates'
     | '/admin/analytics'
     | '/admin/deployments'
@@ -257,7 +247,6 @@ export interface FileRouteTypes {
     | '/features'
     | '/how-it-works'
     | '/login'
-    | '/setup'
     | '/templates'
     | '/admin/analytics'
     | '/admin/deployments'
@@ -282,7 +271,6 @@ export interface FileRouteTypes {
     | '/features'
     | '/how-it-works'
     | '/login'
-    | '/setup'
     | '/templates'
     | '/admin/analytics'
     | '/admin/deployments'
@@ -308,7 +296,6 @@ export interface RootRouteChildren {
   FeaturesRoute: typeof FeaturesRoute
   HowItWorksRoute: typeof HowItWorksRoute
   LoginRoute: typeof LoginRoute
-  SetupRoute: typeof SetupRoute
   TemplatesRoute: typeof TemplatesRouteWithChildren
   ISlugRoute: typeof ISlugRoute
 }
@@ -369,13 +356,6 @@ declare module '@tanstack/react-router' {
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/setup': {
-      id: '/setup'
-      path: '/setup'
-      fullPath: '/setup'
-      preLoaderRoute: typeof SetupRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/templates': {
@@ -539,7 +519,6 @@ const rootRouteChildren: RootRouteChildren = {
   FeaturesRoute: FeaturesRoute,
   HowItWorksRoute: HowItWorksRoute,
   LoginRoute: LoginRoute,
-  SetupRoute: SetupRoute,
   TemplatesRoute: TemplatesRouteWithChildren,
   ISlugRoute: ISlugRoute,
 }

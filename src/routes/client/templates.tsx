@@ -25,30 +25,11 @@ function ClientTemplatesComponent() {
         newInv = await invitationRepository.create(user.id, "New Couple", templateId);
       } catch (dbErr: any) {
         console.error("Failed to create invitation in Supabase:", dbErr);
-        toast.warning(dbErr?.message || "Database unavailable; saved draft locally for now.");
-        // Fallback locally so user can still design, and sync on save/publish
-        const slug = generateSlugFromNames("New Couple");
-        const localRecord = {
-          id: crypto.randomUUID(),
-          client_id: user.id,
-          couple_names: "New Couple",
-          template_id: templateId,
-          slug,
-          content: {},
-          status: "Draft",
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        };
-        try {
-          const existing = JSON.parse(localStorage.getItem("local_invitations") || "{}");
-          existing[slug] = localRecord;
-          localStorage.setItem("local_invitations", JSON.stringify(existing));
-        } catch (_) {}
-        newInv = localRecord;
+        throw new Error(dbErr?.message || "Could not save the invitation draft in Supabase.");
       }
 
       toast.success("Theme selected! Launching visual builder...");
-      navigate({ to: `/client/builder/${newInv.slug}` });
+      navigate({ to: `/client/builder/${newInv.slug}` as any });
     } catch (err: any) {
       console.error("Create error:", err);
       toast.error("Failed to create invitation: " + (err.message || "Unknown error"));

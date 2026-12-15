@@ -89,8 +89,9 @@ function ClientDashboard() {
       ]);
 
       (rsvpsRes.data || []).forEach((r) => {
-        if (!rsvpMap[r.invitation_id]) rsvpMap[r.invitation_id] = [];
-        rsvpMap[r.invitation_id].push(r);
+        const invitationId = r.invitation_id || "";
+        if (!rsvpMap[invitationId]) rsvpMap[invitationId] = [];
+        rsvpMap[invitationId].push(r);
       });
 
       reqsRes.forEach((req) => {
@@ -400,7 +401,7 @@ function ClientDashboard() {
       ) : (
         <div className="space-y-6">
           {invitations.map((invitation) => {
-            const theme = themeCapabilities[invitation.template_id] || {
+            const theme = (invitation.template_id ? themeCapabilities[invitation.template_id] : undefined) || {
               name: "Luxury Theme",
               thumbnail: "",
             };
@@ -532,7 +533,7 @@ function ClientDashboard() {
                   {/* Actions Row */}
                   <div className="flex flex-wrap items-center gap-3">
                     <Link
-                      to={`/client/builder/${invitation.slug}`}
+                      to={`/client/builder/${invitation.slug}` as any}
                       className="inline-flex items-center gap-2 bg-[#141210] hover:bg-[#DCA963] hover:text-[#141210] text-white px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-all shadow-xs"
                     >
                       <Edit3 size={14} /> Open Studio Builder

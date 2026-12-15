@@ -122,7 +122,7 @@ export default function MediterraneanElan({ data, invitationId }: MediterraneanE
       {/* 2. COUPLE SECTION */}
       <section id="couple" className="py-24 md:py-40 px-6 bg-[#FCFAF5]">
         <div className="max-w-7xl mx-auto grid md:grid-cols-2 gap-16 md:gap-24 items-center">
-          <Reveal animation="fade-right" className="flex flex-col items-center md:items-start text-center md:text-left">
+          <Reveal           animation="fade-up" className="flex flex-col items-center md:items-start text-center md:text-left">
             <div className="w-full max-w-[400px] aspect-[4/5] overflow-hidden mb-10 shadow-lg relative rounded-br-[80px] rounded-tl-[80px]">
                <EditableImage path="couple.partnerA.image_url" defaultSrc="https://images.unsplash.com/photo-1546804784-816d920ffa1d?q=80&w=800&auto=format&fit=crop" className="w-full h-auto object-contain" />
             </div>
@@ -132,7 +132,7 @@ export default function MediterraneanElan({ data, invitationId }: MediterraneanE
             <EditableText path="couple.partnerA.description" defaultText="A lover of ocean breezes and late-night conversations." as="p" className="text-sm font-light text-[#252321]/80 leading-relaxed max-w-sm" />
           </Reveal>
 
-          <Reveal animation="fade-left" delay={0.2} className="flex flex-col items-center md:items-start text-center md:text-left md:mt-32">
+          <Reveal           animation="fade-down" delay={0.2} className="flex flex-col items-center md:items-start text-center md:text-left md:mt-32">
             <div className="w-full max-w-[400px] aspect-[4/5] overflow-hidden mb-10 shadow-lg relative rounded-bl-[80px] rounded-tr-[80px]">
                <EditableImage path="couple.partnerB.image_url" defaultSrc="https://images.unsplash.com/photo-1520854221256-17451cc331bf?q=80&w=800&auto=format&fit=crop" className="w-full h-auto object-contain" />
             </div>
@@ -253,14 +253,14 @@ export default function MediterraneanElan({ data, invitationId }: MediterraneanE
 
             <div className="grid md:grid-cols-2 gap-16 md:gap-24 items-center">
               {venue?.enabled && (
-                <Reveal animation="fade-right">
+                <Reveal animation="fade-up">
                   <div className="aspect-square w-full rounded-tr-[100px] rounded-bl-[100px] overflow-hidden shadow-2xl">
                     <EditableImage path="venue.image_url" defaultSrc="https://images.unsplash.com/photo-1519741497674-611481863552?q=80&w=2070&auto=format&fit=crop" className="w-full h-auto object-contain" />
                   </div>
                 </Reveal>
               )}
               
-              <Reveal animation="fade-left" className="flex flex-col justify-center text-center md:text-left">
+              <Reveal animation="fade-down" className="flex flex-col justify-center text-center md:text-left">
                 {venue?.enabled && (
                   <div className="mb-12">
                     <EditableText path="venue.name" defaultText="Villa Cimbrone" as="h3" className="font-display text-3xl text-[#183746] mb-4" />

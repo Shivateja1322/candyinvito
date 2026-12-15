@@ -247,8 +247,8 @@ function ClientBuilder() {
     try {
       setSaveStatus("saving");
       const updated = await invitationRepository.update(recordToSave.id, {
-        content: recordToSave.content,
-        template_id: recordToSave.template_id,
+        ...(recordToSave.content ? { content: recordToSave.content } : {}),
+        ...(recordToSave.template_id ? { template_id: recordToSave.template_id } : {}),
         couple_names: extractedNames || "Wedding Invitation",
         ...(nextSlug && nextSlug !== recordToSave.slug ? { slug: nextSlug } : {}),
         ...(recordToSave.status ? { status: recordToSave.status } : {}),
@@ -382,7 +382,7 @@ function ClientBuilder() {
           <h2 className="text-2xl font-serif text-red-600 mb-4">Database Migration Required</h2>
           <p className="text-black/70 mb-4">Your Supabase database is missing the required <strong>content</strong> column. The editor cannot save your changes.</p>
           <div className="bg-gray-100 p-4 rounded-lg font-mono text-xs overflow-x-auto mb-6 text-black/80">
-            ALTER TABLE public.invitations ADD COLUMN IF NOT EXISTS content JSONB NOT NULL DEFAULT '{{}}'::jsonb;<br/>
+            ALTER TABLE public.invitations ADD COLUMN IF NOT EXISTS content JSONB NOT NULL DEFAULT '            {"{}"}'::jsonb;<br/>
           </div>
           <p className="text-sm font-semibold mb-4">Please run this exact query in your Supabase SQL Editor and refresh this page.</p>
         </div>
@@ -399,7 +399,11 @@ function ClientBuilder() {
   }
 
   const currentThemeId = invitationRecord.template_id || "default";
-  const themeSchema = themeCapabilities[currentThemeId] || Object.values(themeCapabilities)[0];
+  const themeSchema =
+    themeCapabilities[currentThemeId] || Object.values(themeCapabilities)[0];
+  if (!themeSchema) {
+    throw new Error("No invitation theme is available.");
+  }
   const publishingSummary = resolvePublishingStatus(
     invitationRecord,
     latestRequest,
@@ -559,7 +563,7 @@ function ClientBuilder() {
           </button>
         </div>
         <div className="flex-1 overflow-y-auto">
-          <BuilderProvider isBuilderMode={false} activeSection="" setActiveSection={()=>{}} updateData={()=>{}} data={invitationRecord.content} userId={user?.id}>
+          <BuilderProvider isBuilderMode={false} activeSection="" setActiveSection={()=>{}} updateData={()=>{}} data={invitationRecord.content} invitationId={invitationRecord.id} userId={user?.id}>
             <TemplateRenderer templateId={currentThemeId} data={invitationRecord.content} invitationId={invitationRecord.id} />
           </BuilderProvider>
         </div>

@@ -7,11 +7,6 @@ import {
   resolvePublishingStatus,
 } from "./publishing";
 
-const KNOWN_ADMIN_EMAILS = new Set([
-  "admin@candyinvito.com",
-  "shivatejabogadameedi@gmail.com",
-]);
-
 export interface ServerAuthInput {
   accessToken?: string | undefined;
   supabaseUrl?: string | undefined;
@@ -96,9 +91,7 @@ export async function getVerifiedActor(input: ServerAuthInput): Promise<ActorCon
 
   const emailLower = (profile?.email || authUser.email || "").toLowerCase();
   const isAdmin =
-    profile?.role === "ADMIN" ||
-    rpcIsAdmin ||
-    KNOWN_ADMIN_EMAILS.has(emailLower);
+    profile?.role?.toUpperCase() === "ADMIN" || rpcIsAdmin;
 
   const serviceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"];
   const dbClient = serviceKey
@@ -143,6 +136,12 @@ function validateInvitationForPublish(inv: any, snapshot?: any) {
 
   if (!coupleNames || coupleNames.toLowerCase() === "untitled") {
     throw new Error("Please set the couple names before publishing.");
+  }
+  if (
+    coupleNames.toLowerCase() === "new couple" ||
+    /^couple [a-z0-9_-]*$/i.test(coupleNames)
+  ) {
+    throw new Error("Please replace the placeholder couple names before publishing.");
   }
   if (!slug || !/^[a-z0-9_-]+$/i.test(slug)) {
     throw new Error("Please configure a valid invitation URL slug before publishing.");
@@ -395,7 +394,7 @@ export async function submitPublishRequestCore(
     .insert([
       {
         invitation_id: invitationId,
-        requested_by: actor.authUser.id,
+        requested_by: existingInv.client_id || actor.authUser.id,
         status: "PENDING",
       },
     ])
@@ -674,8 +673,8 @@ export async function approveAndDeployCore(
       }
     }
 
-    // 6. Activate live route metadata and perform genuine verification before finalizing HOSTED
-    const { error: prepDepErr } = await actor.dbClient
+    // 6. Activate LIVE/PUBLISHED only after the approval trigger completes
+    const { error: liveDepErr } = await actor.dbClient
       .from("deployments")
       .update({
         status: "LIVE",
@@ -684,24 +683,66 @@ export async function approveAndDeployCore(
         vercel_deployment_id: vercelDeploymentId,
       })
       .eq("id", deploymentRow.id);
-
-    if (prepDepErr) {
-      throw new Error(`Failed to activate deployment record: ${prepDepErr.message}`);
+    if (liveDepErr) {
+      throw new Error(`Failed to mark deployment live: ${liveDepErr.message}`);
     }
 
-    const { error: prepInvErr } = await actor.dbClient
+    const { error: publishedInvErr } = await actor.dbClient
       .from("invitations")
-      .update({
-        status: "Published",
-        updated_at: nowIso,
-      })
+      .update({ status: "Published", updated_at: nowIso })
       .eq("id", invitationId);
-
-    if (prepInvErr) {
-      throw new Error(`Failed to update invitation state: ${prepInvErr.message}`);
+    if (publishedInvErr) {
+      throw new Error(`Failed to mark invitation published: ${publishedInvErr.message}`);
     }
 
-    // 7. Verification Step A: Verify unauthenticated anonymous guest readback against Supabase
+    // 7. Poll the real public route after activation and verify it contains the invitation identity
+    const verifyTarget = data.verifyUrlOverride || publicUrl;
+    let routeVerified = false;
+    let routeStatus = 0;
+    let lastRouteError = "";
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        const routeRes = await httpFetch(verifyTarget, {
+          method: "GET",
+          headers: {
+            Accept: "text/html,application/xhtml+xml",
+            "User-Agent": "CandyInvito-Deployment-Verifier/1.0",
+          },
+          signal: AbortSignal.timeout(12000),
+        });
+        routeStatus = routeRes.status;
+        if (routeRes.ok) {
+          const html = await routeRes.text();
+          if (
+            html &&
+            html.length >= 50 &&
+            (
+              html.includes(inv.slug) ||
+              html.includes(inv.couple_names)
+            )
+          ) {
+            routeVerified = true;
+            break;
+          }
+          lastRouteError = "Public route did not contain the invitation identity";
+        } else {
+          lastRouteError = `HTTP ${routeRes.status}`;
+        }
+      } catch (routeErr: any) {
+        lastRouteError = routeErr?.message || "Route request failed";
+      }
+      if (attempt < 5) {
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+      }
+    }
+
+    if (!routeVerified) {
+      throw new Error(
+        `Hosted route verification failed: GET ${verifyTarget} returned ${routeStatus || "no HTTP status"}${lastRouteError ? ` (${lastRouteError})` : ""}.`,
+      );
+    }
+
+    // 8. Verify public database visibility after the route is live
     const anonClient = deps?.createAnonClientFn
       ? deps.createAnonClientFn(actor.url, actor.anonKey)
       : createClient(actor.url, actor.anonKey, {
@@ -720,30 +761,6 @@ export async function approveAndDeployCore(
     if (anonInvErr || !anonInv || anonInv.id !== invitationId) {
       throw new Error(
         `Public database visibility verification failed: ${anonInvErr?.message || "Invitation not readable by public guests"}`,
-      );
-    }
-
-    // 8. Verification Step B: Verify live SSR/HTTP route responds 200 OK without 404/500
-    const verifyTarget = data.verifyUrlOverride || publicUrl;
-    const routeRes = await httpFetch(verifyTarget, {
-      method: "GET",
-      headers: {
-        Accept: "text/html,application/xhtml+xml",
-        "User-Agent": "CandyInvito-Deployment-Verifier/1.0",
-      },
-      signal: AbortSignal.timeout(12000),
-    });
-
-    if (!routeRes.ok) {
-      throw new Error(
-        `Hosted route verification failed: GET ${verifyTarget} returned HTTP ${routeRes.status}.`,
-      );
-    }
-
-    const html = await routeRes.text();
-    if (!html || html.length < 50) {
-      throw new Error(
-        `Hosted route verification failed: Empty response body from ${verifyTarget}.`,
       );
     }
 
@@ -1000,21 +1017,39 @@ export async function deleteDeploymentCore(
     );
   }
 
-  await actor.dbClient
+  const { error: depDeleteErr } = await actor.dbClient
     .from("deployments")
     .delete()
-    .eq("invitation_id", invitationId);
+    .eq("invitation_id", invitationId)
+    .select("id");
+
+  if (depDeleteErr) {
+    throw new Error(`Failed to delete deployments: ${depDeleteErr.message}`);
+  }
 
   if (data.requestId) {
-    await actor.dbClient
+    const { error: reqDeleteErr, data: deletedReqs } = await actor.dbClient
       .from("deployment_requests")
       .delete()
-      .eq("id", data.requestId);
+      .eq("id", data.requestId)
+      .select("id");
+
+    if (reqDeleteErr) {
+      throw new Error(`Failed to delete deployment request: ${reqDeleteErr.message}`);
+    }
+    if (!deletedReqs || deletedReqs.length === 0) {
+      throw new Error("Deployment request could not be deleted. It may be protected by database permissions.");
+    }
   } else {
-    await actor.dbClient
+    const { error: reqDeleteErr } = await actor.dbClient
       .from("deployment_requests")
       .delete()
-      .eq("invitation_id", invitationId);
+      .eq("invitation_id", invitationId)
+      .select("id");
+
+    if (reqDeleteErr) {
+      throw new Error(`Failed to delete deployment requests: ${reqDeleteErr.message}`);
+    }
   }
 
   const { error: revertErr } = await actor.dbClient
@@ -1042,7 +1077,7 @@ export async function submitRsvpCore(
   data: ServerAuthInput & {
     invitationId: string;
     guestName: string;
-    status?: "ATTENDING" | "DECLINED" | "PENDING";
+    status?: "ATTENDING" | "DECLINED" | "NOT_ATTENDING" | "PENDING";
     email?: string;
     guestsCount?: number;
     message?: string;
@@ -1051,7 +1086,12 @@ export async function submitRsvpCore(
   const { url, anonKey } = resolveSupabaseConfig(data);
   const invitationId = String(data.invitationId || "").trim();
   const guestName = String(data.guestName || "").trim();
-  const rsvpStatus = data.status || "ATTENDING";
+  const rsvpStatus =
+    data.status === "NOT_ATTENDING"
+      ? "NOT_ATTENDING"
+      : data.status === "DECLINED"
+        ? "NOT_ATTENDING"
+        : data.status || "ATTENDING";
 
   if (!invitationId || !guestName) {
     throw new Error("Invitation ID and guest name are required.");

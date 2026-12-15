@@ -35,7 +35,7 @@ export const BackgroundAudio: React.FC<BackgroundAudioProps> = ({
   }, [src]);
 
   useEffect(() => {
-    if (!src || !audioRef.current) return;
+    if (!src || !audioRef.current) return undefined;
 
     if (autoPlay) {
       startPlayback();
@@ -57,6 +57,7 @@ export const BackgroundAudio: React.FC<BackgroundAudioProps> = ({
         window.removeEventListener("scroll", handleFirstInteraction);
       };
     }
+    return undefined;
   }, [src, autoPlay, startPlayback]);
 
   const togglePlay = () => {

@@ -112,7 +112,7 @@ export default function GardenReverie({ data, invitationId }: GardenReverieProps
           </Reveal>
 
           <div className="flex flex-col md:flex-row gap-16 md:gap-24 items-center">
-            <Reveal animation="fade-right" className="w-full md:w-1/2 flex flex-col items-center text-center">
+            <Reveal             animation="fade-up" className="w-full md:w-1/2 flex flex-col items-center text-center">
               <div className="aspect-[3/4] w-full max-w-[320px] rounded-t-full overflow-hidden mb-10 shadow-xl border-4 border-white">
                 <EditableImage path="couple.partnerA.image_url" defaultSrc="https://images.unsplash.com/photo-1583939003579-730e3918a45a?q=80&w=1974&auto=format&fit=crop" className="w-full h-auto object-contain" />
               </div>
@@ -122,7 +122,7 @@ export default function GardenReverie({ data, invitationId }: GardenReverieProps
               <EditableText path="couple.partnerA.description" defaultText="Lover of nature and vintage books." as="p" className="font-sans font-light text-[#26332B]/70 leading-relaxed max-w-sm mx-auto" />
             </Reveal>
 
-            <Reveal animation="fade-left" delay={0.2} className="w-full md:w-1/2 flex flex-col items-center text-center">
+            <Reveal             animation="fade-down" delay={0.2} className="w-full md:w-1/2 flex flex-col items-center text-center">
               <div className="aspect-[3/4] w-full max-w-[320px] rounded-t-full overflow-hidden mb-10 shadow-xl border-4 border-white">
                 <EditableImage path="couple.partnerB.image_url" defaultSrc="https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?q=80&w=1287&auto=format&fit=crop" className="w-full h-auto object-contain" />
               </div>
@@ -232,7 +232,7 @@ export default function GardenReverie({ data, invitationId }: GardenReverieProps
         <section id="venue" className="py-24 md:py-40 px-6 bg-[#F7F4ED]">
           <div className="max-w-5xl mx-auto grid md:grid-cols-2 gap-16">
             {venue?.enabled && (
-              <Reveal animation="fade-right">
+              <Reveal animation="fade-up">
                 <div className="text-center">
                   <div className="text-[#A58B63] mb-6 flex justify-center"><IconRenderer icon="map-pin" size={24} /></div>
                   <EditableText path="venue.name" defaultText="Villa d'Este" as="h3" className="font-display text-3xl text-[#26332B] mb-4" />
@@ -250,7 +250,7 @@ export default function GardenReverie({ data, invitationId }: GardenReverieProps
             )}
 
             {contact?.enabled && (
-              <Reveal animation="fade-left" className="flex flex-col justify-center items-center bg-white p-12 shadow-sm rounded-t-full border border-[#26332B]/5 text-center">
+              <Reveal animation="fade-down" className="flex flex-col justify-center items-center bg-white p-12 shadow-sm rounded-t-full border border-[#26332B]/5 text-center">
                 <div className="text-[#A58B63] mb-6"><IconRenderer icon="phone" size={24} /></div>
                 <h3 className="font-display text-3xl text-[#26332B] mb-8">Contact</h3>
                 <div className="space-y-6">

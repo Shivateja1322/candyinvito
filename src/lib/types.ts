@@ -40,34 +40,34 @@ export interface Client {
   weddingDate: string;
   status: "ACTIVE" | "INACTIVE";
   plan: "Essence" | "Atelier" | "Maison";
-  createdAt: string;
-  invitationIds: string[];
+  createdAt?: string;
+  invitationIds?: string[];
 }
 
 export interface Invitation {
   id: string;
   slug: string;
   clientId: string;
-  client_id: string; // DB snake_case alias
+  client_id?: string; // DB snake_case alias
   title: string;
-  couple_names: string; // DB column name
+  couple_names?: string; // DB column name
   templateId: string;
-  template_id: string; // DB snake_case alias
+  template_id?: string; // DB snake_case alias
   themeId: string;
   state: DeploymentState;
-  status: string;
+  status?: string;
   weddingDate: string;
   venue: string;
   city: string;
   coverImage: string;
   updatedAt: string;
-  updated_at: string;
-  created_at: string;
+  updated_at?: string;
+  created_at?: string;
   views: number;
   rsvpCount: number;
   musicEnabled: boolean;
   livestreamEnabled: boolean;
-  content: Record<string, unknown>;
+  content?: Record<string, unknown>;
 }
 
 export type SectionKind =
@@ -97,7 +97,7 @@ export interface Template {
   tagline: string;
   style: "Classic" | "Editorial" | "Botanical" | "Minimal" | "Royal";
   sections: SectionKind[];
-  previewImage: string;
+  previewImage?: string;
   popularity: number;
   isPremium: boolean;
 }
@@ -122,6 +122,11 @@ export interface Rsvp {
   email?: string;
   phone?: string;
   submittedAt: string;
+  guest_name?: string;
+  name?: string;
+  guests_count?: number;
+  created_at?: string;
+  status?: "ATTENDING" | "NOT_ATTENDING" | "DECLINED";
 }
 
 export interface Deployment {

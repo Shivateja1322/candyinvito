@@ -45,7 +45,7 @@ function AnalyticsPage() {
       const rsvps = rsvpRes.data || [];
       const totalRsvps = rsvps.length;
       const attendingRsvps = rsvps.filter(
-        (r) => r.status === "ATTENDING" || r.attending === "YES" || r.attending === true,
+        (r: any) => r.status === "ATTENDING" || r.attending === "YES" || r.attending === true,
       ).length;
 
       setStats({

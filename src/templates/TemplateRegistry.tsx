@@ -39,7 +39,7 @@ export function TemplateRenderer({
 
   const content = (
     <div className="w-full h-full animate-in fade-in duration-500 relative">
-      <Template data={data} invitationId={invitationId} />
+      <Template data={data} {...(invitationId ? { invitationId } : {})} />
     </div>
   );
 
@@ -53,6 +53,7 @@ export function TemplateRenderer({
         updateData={() => {}}
         data={data}
         invitationId={invitationId}
+        userId={undefined}
       >
         {content}
       </BuilderProvider>

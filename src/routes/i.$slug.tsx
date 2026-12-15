@@ -19,16 +19,20 @@ import {
 import { toast } from "sonner";
 import { TemplateRenderer } from "../templates/TemplateRegistry";
 import { resolvePublishingStatus } from "../lib/publishing";
+import { getVerifiedActor } from "../lib/publishing-core";
 
-const serverGetPublicInvitation = createServerFn({ method: "POST" })
+export const serverGetPublicInvitation = createServerFn({ method: "POST" })
   .validator((data: any) => data)
   .handler(async (ctx) => {
-    const { slug, supabaseUrl, supabaseKey } = ctx.data || (ctx as any);
+    const { slug, supabaseUrl, supabaseKey, accessToken } = ctx.data || (ctx as any);
     const url = process.env["VITE_SUPABASE_URL"] || supabaseUrl;
+    const publicKey =
+      process.env["VITE_SUPABASE_ANON_KEY"] ||
+      supabaseKey ||
+      "";
     const key =
       process.env["SUPABASE_SERVICE_ROLE_KEY"] ||
-      process.env["VITE_SUPABASE_ANON_KEY"] ||
-      supabaseKey;
+      publicKey;
 
     if (!url || !key) {
       return {
@@ -74,6 +78,30 @@ const serverGetPublicInvitation = createServerFn({ method: "POST" })
         .maybeSingle(),
     ]);
 
+    let mayView = false;
+    if (accessToken) {
+      try {
+        const actor = await getVerifiedActor({ accessToken, supabaseUrl: url, supabaseKey: publicKey });
+        mayView =
+          actor.isAdmin ||
+          inv.client_id === actor.authUser.id;
+      } catch {
+        mayView = false;
+      }
+    }
+
+    if (!mayView) {
+      const summary = resolvePublishingStatus(inv, dep || null, hostedDep || null);
+      if (!summary.isLive) {
+        return {
+          invitation: null,
+          deployment: null,
+          hostedDeployment: null,
+          error: "Invitation is not currently published",
+        };
+      }
+    }
+
     return {
       invitation: inv,
       deployment: dep || null,
@@ -82,6 +110,14 @@ const serverGetPublicInvitation = createServerFn({ method: "POST" })
   });
 
 export const Route = createFileRoute("/i/$slug")({
+  loader: async ({ params }) =>
+    serverGetPublicInvitation({
+      data: {
+        slug: params.slug,
+        supabaseUrl: process.env["VITE_SUPABASE_URL"],
+        supabaseKey: process.env["VITE_SUPABASE_ANON_KEY"],
+      },
+    }),
   component: InvitationRenderer,
   errorComponent: ({ error }: { error: any }) => {
     return (
@@ -128,8 +164,14 @@ function InvitationRenderer() {
 
       // 1. Try server function to fetch regardless of anonymous RLS policies
       try {
+        const { data: sessionData } = await supabase.auth.getSession();
         const res = await serverGetPublicInvitation({
-          data: { slug, supabaseUrl: url, supabaseKey: key },
+          data: {
+            slug,
+            supabaseUrl: url,
+            supabaseKey: key,
+            accessToken: sessionData.session?.access_token || undefined,
+          },
         });
 
         if (res?.invitation) {
@@ -139,66 +181,13 @@ function InvitationRenderer() {
           return;
         }
       } catch (srvErr) {
-        console.warn("Server fetch warning, attempting direct client fetch:", srvErr);
-      }
-
-      // 2. Client fallback fetch
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(slug);
-      const { data: inv } = await (
-        isUuid
-          ? supabase.from("invitations").select("*").or(`slug.eq.${slug},id.eq.${slug}`)
-          : supabase.from("invitations").select("*").eq("slug", slug)
-      ).maybeSingle();
-
-      if (inv) {
-        setInvitation(inv);
-
-        try {
-          const [{ data: dep }, { data: hostedDep }] = await Promise.all([
-            supabase
-              .from("deployment_requests")
-              .select("*")
-              .eq("invitation_id", inv.id)
-              .order("created_at", { ascending: false })
-              .limit(1)
-              .maybeSingle(),
-            supabase
-              .from("deployments")
-              .select("*")
-              .eq("invitation_id", inv.id)
-              .order("created_at", { ascending: false })
-              .limit(1)
-              .maybeSingle(),
-          ]);
-          if (dep) setLatestRequest(dep);
-          if (hostedDep) setLatestDeployment(hostedDep);
-        } catch {}
-
-        return;
-      }
-
-      // 3. Check local storage fallback
-      const localInvites = JSON.parse(localStorage.getItem("local_invitations") || "{}");
-      const localMatch =
-        localInvites[slug] ||
-        Object.values(localInvites).find((i: any) => i?.slug === slug || i?.id === slug);
-      if (localMatch) {
-        setInvitation(localMatch);
-        return;
+        console.warn("Server fetch warning:", srvErr);
       }
 
       setError("404");
     } catch (err) {
       console.error("Fetch error:", err);
-      const localInvites = JSON.parse(localStorage.getItem("local_invitations") || "{}");
-      const localMatch =
-        localInvites[slug] ||
-        Object.values(localInvites).find((i: any) => i?.slug === slug || i?.id === slug);
-      if (localMatch) {
-        setInvitation(localMatch);
-      } else {
-        setError("404");
-      }
+      setError("404");
     }
   };
 
@@ -300,7 +289,7 @@ function InvitationRenderer() {
           </p>
           {user && (
             <Link
-              to={`/client/builder/${invitation.slug}`}
+              to={`/client/builder/${invitation.slug}` as any}
               className="inline-block bg-[#DCA963] text-[#201814] font-bold px-6 py-2.5 rounded-full text-xs uppercase tracking-widest hover:bg-[#C99750] transition-colors"
             >
               Open in Studio Builder
@@ -326,7 +315,7 @@ function InvitationRenderer() {
               </Link>
             ) : (
               <Link
-                to={`/client/builder/${invitation.slug}`}
+                to={`/client/builder/${invitation.slug}` as any}
                 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#DCA963] hover:text-white transition-colors"
               >
                 <ArrowLeft size={14} /> Back to Editor

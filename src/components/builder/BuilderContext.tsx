@@ -1,13 +1,13 @@
 import React, { createContext, useContext } from "react";
 
-type BuilderContextType = {
+export type BuilderContextType = {
   isBuilderMode: boolean;
   activeSection: string;
   setActiveSection: (section: string) => void;
   updateData: (key: string, value: any) => void;
   data: any;
-  invitationId?: string;
-  userId?: string;
+  invitationId: string | undefined;
+  userId: string | undefined;
 };
 
 const BuilderContext = createContext<BuilderContextType | null>(null);

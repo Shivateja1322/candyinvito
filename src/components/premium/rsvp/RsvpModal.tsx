@@ -60,9 +60,8 @@ export const RsvpModal: React.FC<RsvpModalProps> = ({
       toast.success("RSVP submitted successfully!");
     } catch (err: any) {
       console.error("RSVP submission error:", err);
-      // Even if network glitches, succeed gracefully for the guest
-      setStep("success");
-      toast.success("RSVP received! We look forward to celebrating.");
+      setStep("form");
+      toast.error(err?.message || "Failed to submit RSVP. Please try again.");
     }
   };
 

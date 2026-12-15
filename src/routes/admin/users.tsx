@@ -33,31 +33,64 @@ import {
 } from "../../components/ui/dialog";
 import { toast } from "sonner";
 import { Trash2, KeyRound, UserPlus, Shield, User, Loader2, Check, Sparkles } from "lucide-react";
+import { getVerifiedActor } from "../../lib/publishing-core";
 
 const serverCreateUser = createServerFn({ method: "POST" })
   .validator((data: any) => data)
   .handler(async (ctx) => {
-    const { email, password, role, name, supabaseUrl, supabaseKey } = ctx.data || (ctx as any);
-    const adminSupabase = createClient(supabaseUrl, supabaseKey);
-    const { data, error } = await adminSupabase.auth.signUp({
+    const { email, password, role, name, accessToken, supabaseUrl, supabaseKey } =
+      ctx.data || (ctx as any);
+    const actor = await getVerifiedActor({ accessToken, supabaseUrl, supabaseKey });
+    if (!actor.isAdmin) {
+      throw new Error("Forbidden: Only authorized administrators can create users.");
+    }
+
+    const serviceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"];
+    if (!serviceKey) {
+      throw new Error("SUPABASE_SERVICE_ROLE_KEY is required to create users.");
+    }
+    const adminSupabase = createClient(actor.url, serviceKey, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    });
+    const { data, error } = await adminSupabase.auth.admin.createUser({
       email,
       password,
-      options: {
-        data: {
-          role,
-          name,
-        },
-      },
+      email_confirm: true,
+      user_metadata: { role, name },
     });
     if (error) return { error: error.message };
+    if (data?.user) {
+      const { error: profileError } = await actor.dbClient
+        .from("users")
+        .upsert({
+          id: data.user.id,
+          email,
+          role,
+          name: name || (role === "ADMIN" ? "Platform Admin" : "CandyInvito Client"),
+          status: "ACTIVE",
+        }, { onConflict: "id" });
+      if (profileError) {
+        return { error: `Auth user created but profile failed: ${profileError.message}` };
+      }
+    }
     return { success: true, user: data.user };
   });
 
 const serverResetPassword = createServerFn({ method: "POST" })
   .validator((data: any) => data)
   .handler(async (ctx) => {
-    const { email, supabaseUrl, supabaseKey } = ctx.data || (ctx as any);
-    const adminSupabase = createClient(supabaseUrl, supabaseKey);
+    const { email, accessToken, supabaseUrl, supabaseKey } = ctx.data || (ctx as any);
+    const actor = await getVerifiedActor({ accessToken, supabaseUrl, supabaseKey });
+    if (!actor.isAdmin) {
+      throw new Error("Forbidden: Only authorized administrators can reset passwords.");
+    }
+    const serviceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"];
+    if (!serviceKey) {
+      throw new Error("SUPABASE_SERVICE_ROLE_KEY is required to reset passwords.");
+    }
+    const adminSupabase = createClient(actor.url, serviceKey, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    });
     const { error } = await adminSupabase.auth.resetPasswordForEmail(email);
     if (error) return { error: error.message };
     return { success: true };
@@ -107,32 +140,23 @@ function UserManagement() {
 
     setIsCreating(true);
     try {
-      const url = import.meta.env.VITE_SUPABASE_URL;
-      const key = import.meta.env.VITE_SUPABASE_ANON_KEY;
+      const url = import.meta.env["VITE_SUPABASE_URL"];
+      const key = import.meta.env["VITE_SUPABASE_ANON_KEY"];
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
+      if (!accessToken) throw new Error("Please sign in again.");
       const result = await serverCreateUser({
         data: {
           email: newUserEmail,
           password: newUserPassword,
           role: newUserRole,
           name: newUserName,
+          accessToken,
           supabaseUrl: url,
           supabaseKey: key,
         },
       });
       if (result.error) throw new Error(result.error);
-
-      // Explicitly ensure public.users role is set
-      if (result.user?.id) {
-        try {
-          await supabase
-            .from("users")
-            .update({
-              role: newUserRole,
-              name: newUserName || (newUserRole === "ADMIN" ? "Platform Admin" : "CandyInvito Client"),
-            })
-            .eq("id", result.user.id);
-        } catch {}
-      }
 
       toast.success(`User ${newUserEmail} created as ${newUserRole} successfully.`);
       setNewUserEmail("");
@@ -224,10 +248,13 @@ function UserManagement() {
 
       if (rpcErr) {
         // Fallback: send password reset email if RPC is not installed
-        const url = import.meta.env.VITE_SUPABASE_URL;
-        const key = import.meta.env.VITE_SUPABASE_ANON_KEY;
+        const url = import.meta.env["VITE_SUPABASE_URL"];
+        const key = import.meta.env["VITE_SUPABASE_ANON_KEY"];
+        const { data: sessionData } = await supabase.auth.getSession();
+        const accessToken = sessionData.session?.access_token;
+        if (!accessToken) throw new Error("Please sign in again.");
         const emailRes = await serverResetPassword({
-          data: { email: passwordModalUser.email, supabaseUrl: url, supabaseKey: key },
+          data: { email: passwordModalUser.email, accessToken, supabaseUrl: url, supabaseKey: key },
         });
         if (emailRes.error) throw new Error(emailRes.error);
         toast.success(`Direct reset unavailable; reset link emailed to ${passwordModalUser.email}`);

@@ -14,7 +14,6 @@ export async function uploadInvitationImage(
 ): Promise<string> {
   return uploadInvitationMedia(userId, invitationId, slotId, file);
 }
-
 export async function uploadInvitationMedia(
   userId: string,
   invitationId: string,
@@ -36,28 +35,22 @@ export async function uploadInvitationMedia(
       .from(bucket)
       .upload(filePath, file, {
         upsert: true,
-        contentType: file.type || undefined,
+            ...(file.type ? { contentType: file.type } : {}),
       });
 
     if (error) {
-      console.warn(`Storage bucket upload error: ${error.message}. Attempting Base64 fallback.`);
-      return await fileToBase64(file);
+          throw new Error(
+            `Media storage upload failed for bucket "invitations": ${error.message}`,
+          );
     }
 
     const { data: publicData } = supabase.storage.from(bucket).getPublicUrl(filePath);
 
     return publicData.publicUrl;
   } catch (err: any) {
-    console.warn("Storage upload failed, using Data URL fallback:", err);
-    return await fileToBase64(file);
+    if (err?.message?.startsWith("Media storage upload failed")) {
+      throw err;
+    }
+    throw new Error(`Media storage upload failed: ${err?.message || "Unknown storage error"}`);
   }
-}
-
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = (error) => reject(error);
-    reader.readAsDataURL(file);
-  });
 }
