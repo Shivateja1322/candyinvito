@@ -2,7 +2,7 @@
 
 ## Current status
 
-The application code and local build checks are repaired, but this environment cannot perform live verification. Supabase migration execution, Vercel environment configuration, and the real browser workflow remain manual blockers.
+The application code and Cloudflare Workers build are configured, but this environment cannot perform live verification. Supabase migration execution, Cloudflare production configuration, and the real browser workflow remain manual blockers.
 
 Do not report the application as production-ready until all live checks in this guide pass.
 
@@ -88,40 +88,39 @@ Expected:
 - Owner and admin deployment-request policies exist.
 - `public.is_admin()` checks only `public.users.role = 'ADMIN'`.
 
-## 2. Vercel configuration
+## 2. Cloudflare Workers configuration
 
-### Current project configuration
+### Repository build configuration
 
 - Repository: `Shivateja1322/candyinvito`
 - Production branch: `main`
-- Production domain: `https://candyinvito.vercel.app`
 - Framework/build: Vite + TanStack Start + Nitro
 - Build command: `npm run build`
-- Serverless output: `.vercel/output/functions/__server.func`
-- Node runtime: `nodejs22.x`
-- The build script runs `scripts/patch-vercel.mjs`, which preserves Node server handling and enables reverse-proxy trust.
+- Deploy command: `npx wrangler deploy`
+- Build image Node.js: `.node-version` pins Node `22.23.4`; `package.json` limits Node to compatible 22.x releases.
+- Nitro preset: `cloudflare_module`, with `nodejs_compat` enabled.
+- Nitro generates `.output/server/wrangler.json` and the Worker entry point at `.output/server/index.mjs`.
 
-There is currently no repository `vercel.json`; Nitro and the build script define the deployment output.
+### Cloudflare Workers Builds setup
 
-### Vercel Dashboard setup
-
-1. Open the Vercel project serving `candyinvito.vercel.app`.
-2. Confirm Git integration is connected to `Shivateja1322/candyinvito`.
-3. Confirm `main` is the production branch.
-4. Set Framework Preset to Vite or use the repository's detected configuration.
-5. Set Build Command to `npm run build`.
-6. Set Output Directory according to the Vite/Nitro integration; do not replace the `.vercel/output` build produced by the existing build pipeline.
-7. Trigger a production deployment and confirm the build is Ready.
+1. Connect the Cloudflare Worker project to `Shivateja1322/candyinvito`.
+2. Set `main` as the production branch.
+3. Set Build Command to `npm run build`.
+4. Set Deploy Command to `npx wrangler deploy`.
+5. Use the repository root as the build root. Nitro generates the Wrangler configuration during the build.
+6. Configure a production route or custom domain in Cloudflare after the Worker is deployed.
+7. Set the build-time and Worker runtime variables listed below in Cloudflare.
+8. Trigger a production build and verify it becomes active before testing invitations.
 
 ### Required environment variables
 
-Set these for Production and, if desired, Preview:
+Set build-time variables for the Vite-prefixed public settings, and runtime Worker variables/secrets for server settings:
 
 ```text
 VITE_SUPABASE_URL=https://ushrpnifluurtqkpcysx.supabase.co
 VITE_SUPABASE_ANON_KEY=<Supabase publishable/anon key>
-VITE_PUBLIC_SITE_URL=https://candyinvito.vercel.app
-PUBLIC_SITE_URL=https://candyinvito.vercel.app
+VITE_PUBLIC_SITE_URL=<public Cloudflare Worker domain>
+PUBLIC_SITE_URL=<public Cloudflare Worker domain>
 SUPABASE_SERVICE_ROLE_KEY=<Supabase service-role key>
 ```
 
@@ -131,17 +130,16 @@ Optional:
 VERCEL_DEPLOY_HOOK_URL=<Vercel deploy hook URL>
 ```
 
-Do not add `SUPABASE_SERVICE_ROLE_KEY` or `VERCEL_DEPLOY_HOOK_URL` to any `VITE_*` variable.
+Store `SUPABASE_SERVICE_ROLE_KEY` and any `VERCEL_DEPLOY_HOOK_URL` only as server-side Worker secrets. Never use a `VITE_` prefix for either.
 
-### Vercel deploy hook
+### Invitation deployment behavior
 
-The implemented deployment architecture is a shared TanStack Start application with dynamic invitation routes at `/i/<slug>`. Invitation content is stored in Supabase; it is not uploaded into a separate Vercel deployment per invitation.
+The application uses a shared TanStack Start Worker with dynamic invitation routes at `/i/<slug>`. Invitation content is stored in Supabase; it is not uploaded into a separate deployment per invitation.
 
 Therefore:
 
 - `SUPABASE_SERVICE_ROLE_KEY` is required for secure server operations and admin user creation.
-- `VERCEL_DEPLOY_HOOK_URL` is optional for the dynamic database-backed architecture.
-- If a full Vercel build must start when an admin approves, create a Deploy Hook in Vercel and set `VERCEL_DEPLOY_HOOK_URL` server-side. The approval code will trigger it, capture the hook job identifier when available, poll the public route, and only then mark deployment data LIVE and the invitation PUBLISHED.
+- `VERCEL_DEPLOY_HOOK_URL` is optional and only applies if the existing server-side integration is intentionally used to trigger a separate Vercel deployment.
 - If no hook is configured, approval may activate the already-deployed dynamic application. It must still pass public route and Supabase visibility verification before PUBLISHED is saved.
 
 Never mark PUBLISHED before route verification and anonymous database visibility succeed.
@@ -154,31 +152,33 @@ Never mark PUBLISHED before route verification and anonymous database visibility
 - Public invitation server loading is live-state restricted.
 - Draft and local-only drafts are not returned as public invitations.
 - The service-role key is used only in server code.
-- Vercel deployment secrets are used only in server code.
+- Worker secrets are used only in server code.
 - The browser uses only the Supabase anon/publishable key.
 - Client deletes must remove deployment rows or return an explicit error.
 - Deployment failures keep invitations out of PUBLISHED state.
 - Deployment request IDs are bound to the matching invitation ID.
 
-## 4. Supabase and Vercel preflight
+## 4. Supabase and Cloudflare preflight
 
 Run:
 
 ```powershell
 npm test
+npx tsc --noEmit
 npm run build
+npx wrangler deploy --dry-run --config .output/server/wrangler.json
 git diff --check
 ```
 
-All three passed locally before deployment setup.
+These checks do not deploy the Worker or verify the production account.
 
 Additional external checks:
 
 ```text
-Vercel project connected to Shivateja1322/candyinvito
+Cloudflare Worker connected to Shivateja1322/candyinvito
 Production branch = main
-Production domain resolves to candyinvito.vercel.app
-Latest commit deployed successfully
+Node.js build version is 22.x
+Worker is deployed and its production domain resolves
 Supabase migration applied
 Admin role present in public.users
 Required environment variables set
@@ -291,15 +291,15 @@ The following cannot be marked complete from this local workspace:
 
 - Supabase migration not applied live.
 - Supabase service-role key not available locally.
-- Vercel deploy hook URL not available locally.
-- Vercel project linkage and production deployment not authenticated locally.
+- Cloudflare account linkage, production domain, and live deployment are not verified locally.
+- `SUPABASE_SERVICE_ROLE_KEY` and production environment settings are not available locally.
 - Live end-to-end publish/approve/public-flow click-through not executed.
 
 Required before final production verification:
 
 1. Apply the migration.
-2. Set `SUPABASE_SERVICE_ROLE_KEY` in Vercel.
-3. Connect/confirm the Vercel project.
-4. Set public site variables.
-5. Optionally set `VERCEL_DEPLOY_HOOK_URL`.
+2. Set `SUPABASE_SERVICE_ROLE_KEY` as a Cloudflare Worker secret.
+3. Connect/confirm the Cloudflare Worker project and configure its production domain.
+4. Set public build variables and the runtime `PUBLIC_SITE_URL`.
+5. Optionally set `VERCEL_DEPLOY_HOOK_URL` only if the existing integration is still needed.
 6. Execute the manual client/admin/public test.
